@@ -51,11 +51,16 @@ public class SimpleDepcyResolver {
             List<Dependency> additionalDependencies) {
         this.oldDb = oldDatabase;
         this.newDb = newDatabase;
-        this.oldDepcyGraph = new DepcyGraph(oldDatabase, !isShowColumns, additionalDependencies);
+        // the graphs copy their sources: a caller keeps this resolver and the
+        // statements it returns, so a borrowed model changed later would move
+        // the hash keys the graph is built on
+        this.oldDepcyGraph = new DepcyGraph(oldDatabase, !isShowColumns);
+        oldDepcyGraph.addCustomDepcies(additionalDependencies);
         if (newDatabase == null) {
             this.newDepcyGraph = null;
         } else {
-            this.newDepcyGraph = new DepcyGraph(newDatabase, !isShowColumns, additionalDependencies);
+            this.newDepcyGraph = new DepcyGraph(newDatabase, !isShowColumns);
+            newDepcyGraph.addCustomDepcies(additionalDependencies);
         }
     }
 

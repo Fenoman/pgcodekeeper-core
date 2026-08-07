@@ -315,8 +315,8 @@ public class ChView extends ChAbstractStatement implements IView {
      * copies its own: a column is mutable through eight setters, so a copy
      * handed the original's instances would let a write on either side reach
      * the other. Not a rare shape - {@code DepcyGraph} copies the whole database
-     * under {@code Ownership.COPY}, the default for {@code DepcyFinder} and
-     * {@code SimpleDepcyResolver}.
+     * under {@code Ownership.COPY}, which its one- and two-argument constructors and
+     * {@code SimpleDepcyResolver} use.
      * <p>
      * What {@link #addColumn} does not do, and {@code ChTable.addColumn} does,
      * is re-parent the column. That difference is deliberately left standing:

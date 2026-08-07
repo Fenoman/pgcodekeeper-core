@@ -111,7 +111,7 @@ public final class ChEngine implements Serializable, IHashable {
      * original's instance would make any of those calls rewrite the object the
      * copy was made from; and the copy is not a rare event, because
      * {@code DepcyGraph} copies the whole database under
-     * {@code Ownership.COPY}, which is what {@code DepcyFinder} and
+     * {@code Ownership.COPY}, which its one- and two-argument constructors and
      * {@code SimpleDepcyResolver} use.
      * <p>
      * {@link #options} is the only mutable thing nested inside an engine. Its
