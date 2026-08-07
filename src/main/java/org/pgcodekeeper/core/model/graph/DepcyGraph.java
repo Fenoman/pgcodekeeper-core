@@ -38,6 +38,11 @@ import java.util.*;
  */
 public final class DepcyGraph {
 
+    enum Ownership {
+        COPY,
+        BORROW_READ_ONLY
+    }
+
     private static final Logger LOG = LoggerFactory.getLogger(DepcyGraph.class);
 
     private static final String REMOVE_DEP = Messages.DepcyGraph_log_remove_deps;
@@ -62,25 +67,69 @@ public final class DepcyGraph {
         return reversedGraph;
     }
 
+    private final IDatabase db;
+
+    /**
+     * Returns the database used as the graph source. The one- and two-argument
+     * constructors own a deep copy. The constructor that takes additional
+     * dependencies, and package-scoped callers that ask for it, borrow the
+     * source under the {@link Ownership#BORROW_READ_ONLY} contract.<br>
+     * <b>Do not modify</b> any graph vertex in either mode: vertices are hash
+     * keys, so changing them breaks the graph and resolver sets/maps.
+     *
+     * @return owned copy or read-only borrowed database, according to ownership
+     */
+    public IDatabase getDb() {
+        return db;
+    }
+
+    /**
+     * Creates a dependency graph from the database schema.
+     *
+     * @param graphSrc the source database to build graph from
+     */
+    public DepcyGraph(IDatabase graphSrc) {
+        this(graphSrc, false);
+    }
+
     /**
      * Creates a dependency graph with optional graph reduction.
      *
      * @param graphSrc    the source database to build graph from
      * @param reduceGraph if true, merge column nodes into table nodes
-     * @param additionalDependencies list of additional dependencies
+     */
+    public DepcyGraph(IDatabase graphSrc, boolean reduceGraph) {
+        this(graphSrc, reduceGraph, Ownership.COPY);
+    }
+
+    /**
+     * Creates a dependency graph over the source database itself, with optional
+     * graph reduction and additional dependencies.
+     * <p>
+     * The source is borrowed under the {@link Ownership#BORROW_READ_ONLY}
+     * contract rather than copied: the graph only reads it, and a copy of a
+     * large model costs as much as loading it.
+     *
+     * @param graphSrc               the source database to build graph from
+     * @param reduceGraph            if true, merge column nodes into table nodes
+     * @param additionalDependencies list of additional dependencies, may be {@code null}
      */
     public DepcyGraph(IDatabase graphSrc, boolean reduceGraph, Collection<Dependency> additionalDependencies) {
-        create(graphSrc);
+        this(graphSrc, reduceGraph, Ownership.BORROW_READ_ONLY);
+        addCustomDepcies(additionalDependencies);
+    }
+
+    DepcyGraph(IDatabase graphSrc, boolean reduceGraph, Ownership ownership) {
+        db = ownership == Ownership.COPY ? (IDatabase) graphSrc.deepCopy() : graphSrc;
+        create();
         removeCycles();
 
         if (reduceGraph) {
             reduce();
         }
-
-        addCustomDepcies(additionalDependencies, graphSrc);
     }
 
-    private void create(IDatabase db) {
+    private void create() {
         graph.addVertex(db);
 
         // first pass: object tree
@@ -92,19 +141,13 @@ public final class DepcyGraph {
 
         // second pass: dependency graph
         db.getDescendants().flatMap(ITable::columnAdder).forEach(st -> {
-            for (ObjectReference dep : st.getDependencies()) {
-                IStatement depSt = db.getStatement(dep);
-                if (depSt != null && !st.equals(depSt)) {
-                    graph.addEdge(st, depSt);
-                }
-            }
-
+            processDeps(st);
             if (st instanceof IConstraintFk fk) {
-                createFkeyToUnique(fk, db);
+                createFkeyToUnique(fk);
             } else if (st instanceof PgColumn col) {
                 AbstractStatement tbl = col.getParent();
                 if (st.getParent() instanceof PgPartitionTable) {
-                    createChildColToPartTblCol((PgPartitionTable) tbl, col, db);
+                    createChildColToPartTblCol((PgPartitionTable) tbl, col);
                 } else {
                     // Creating the connection between the column of a inherit
                     // table and the columns of its child tables.
@@ -116,165 +159,6 @@ public final class DepcyGraph {
                 }
             }
         });
-    }
-
-    /**
-     * The only way to find this depcy is to compare refcolumns against all existing unique
-     * contraints/keys in reftable.
-     * Unfortunately they might not exist at the stage where {@link AbstractStatement#getDependencies()}
-     * are populated so we have to defer their lookup until here.
-     * @param con foreign key
-     * @param db database
-     */
-    private void createFkeyToUnique(IConstraintFk con, IDatabase db) {
-        Collection<String> refs = con.getForeignColumns();
-        if (refs.isEmpty()) {
-            return;
-        }
-
-        IStatement cont = db.getStatement(
-                new ObjectReference(con.getForeignSchema(), con.getForeignTable(), DbObjType.TABLE));
-
-        if (cont instanceof IStatementContainer c) {
-            for (IStatement refCon : c.getChildrenByType(DbObjType.CONSTRAINT)) {
-                if (refCon instanceof IConstraintPk fkCon && refs.equals(fkCon.getColumns())) {
-                    graph.addEdge(con, refCon);
-                }
-            }
-            for (IStatement ref : c.getChildrenByType(DbObjType.INDEX)) {
-                var refInd = (IIndex) ref;
-                if (refInd.isUnique() && refInd.compareColumns(refs)) {
-                    graph.addEdge(con, refInd);
-                }
-            }
-        }
-    }
-
-    private void removeCycles() {
-        // 1. Gabow's algorithm to find Strongly Connected Components (SCCs).
-        // It runs in linear time O(V + E) and is highly memory-efficient.
-        var inspector = new GabowStrongConnectivityInspector<>(graph);
-
-        // 2. Fetch the components as lightweight sets of vertices.
-        // This avoids creating heavy subgraph objects and minimizes object allocations.
-        List<Set<IStatement>> sets = inspector.stronglyConnectedSets();
-
-        // Reusable buffers — created once per removeCycles() call instead of on every
-        // hasPathInComponent() invocation. This removes HashMap$HashIterator.<init> from the profile.
-        // Identity-based sets/maps are used because JGraphT stores the very same vertex
-        // objects in the graph and in componentVertices, so reference comparison is enough
-        // and avoids the expensive AbstractStatement.equals.
-        Set<IStatement> visitedBuf = Collections.newSetFromMap(new IdentityHashMap<>());
-        Deque<IStatement> queueBuf = new ArrayDeque<>();
-
-        // A temporary list to collect edges scheduled for removal.
-        // This prevents ConcurrentModificationException while traversing the graph structures.
-        List<DefaultEdge> edgesToRemove = new ArrayList<>();
-
-        for (Set<IStatement> componentVertices : sets) {
-            // If a component contains 1 or 0 vertices, it cannot form a cycle with other elements.
-            if (componentVertices.size() <= 1) {
-                continue;
-            }
-
-            // Identity-based view of the component vertices — contains() works by reference,
-            // not via the expensive AbstractStatement.equals.
-            Set<IStatement> componentIdent = Collections.newSetFromMap(new IdentityHashMap<>());
-            componentIdent.addAll(componentVertices);
-
-            // Iterate through the vertices belonging strictly to this "cyclic island".
-            for (IStatement st : componentVertices) {
-                if (!(st instanceof PgAbstractFunction)) {
-                    continue;
-                }
-
-                // Fast pre-filter: the function must have at least one outgoing edge
-                // to a COLUMN inside this same SCC. If there are none, hasPathInComponent()
-                // is not worth calling.
-                List<DefaultEdge> candidateEdges = null;
-                for (DefaultEdge edge : graph.outgoingEdgesOf(st)) {
-                    IStatement vertex = graph.getEdgeTarget(edge);
-                    if (vertex.getStatementType() == DbObjType.COLUMN
-                            && componentIdent.contains(vertex)) {
-                        if (candidateEdges == null) {
-                            candidateEdges = new ArrayList<>();
-                        }
-                        candidateEdges.add(edge);
-                    }
-                }
-
-                if (candidateEdges == null) {
-                    continue;
-                }
-
-                for (DefaultEdge edge : candidateEdges) {
-                    IStatement vertex = graph.getEdgeTarget(edge);
-
-                    // Verify that there is actually a path back from 'vertex' to 'st'
-                    // inside the SCC (confirming this specific edge forms a cycle).
-                    if (hasPathInComponent(vertex, st, componentIdent, visitedBuf, queueBuf)) {
-                        edgesToRemove.add(edge);
-
-                        // Check if the parent table is also involved in the same cycle.
-                        IStatement table = vertex.getParent();
-                        if (table != null) {
-                            DefaultEdge tableEdge = graph.getEdge(st, table);
-                            if (tableEdge != null) {
-                                edgesToRemove.add(tableEdge);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Remove the collected edges and log the actions.
-        for (int i = 0; i < edgesToRemove.size(); i++) {
-            DefaultEdge edge = edgesToRemove.get(i);
-            IStatement source = graph.getEdgeSource(edge);
-            IStatement target = graph.getEdgeTarget(edge);
-
-            if (graph.removeEdge(edge)) {
-                var msg = REMOVE_DEP.formatted(source.getQualifiedName(), target.getQualifiedName());
-                LOG.info(msg);
-            }
-        }
-    }
-
-    /**
-     * Lightweight BFS strictly bounded by the small strongly connected component
-     * to check if 'target' (the function) is reachable from 'start' (the column).
-     *
-     * The visited/queue buffers are reused across calls — the caller is responsible
-     * for clearing them before invoking this method (see removeCycles).
-     */
-    private boolean hasPathInComponent(IStatement start,
-                                       IStatement target,
-                                       Set<IStatement> componentIdent,
-                                       Set<IStatement> visited,
-                                       Deque<IStatement> queue) {
-        visited.clear();
-        queue.clear();
-
-        queue.add(start);
-        visited.add(start);
-
-        while (!queue.isEmpty()) {
-            IStatement current = queue.poll();
-            for (DefaultEdge edge : graph.outgoingEdgesOf(current)) {
-                IStatement next = graph.getEdgeTarget(edge);
-
-                // Identity comparison: the graph holds the very same vertex objects as componentIdent.
-                if (next == target) {
-                    return true;
-                }
-                // Only traverse vertices belonging to this specific SCC.
-                if (componentIdent.contains(next) && visited.add(next)) {
-                    queue.add(next);
-                }
-            }
-        }
-        return false;
     }
 
     private void reduce() {
@@ -309,13 +193,155 @@ public final class DepcyGraph {
     }
 
     /**
+     * Breaks a dependency cycle between a routine and a non-routine object by cutting the edge that leaves the
+     * routine.
+     * <p>
+     * The graph mixes two kinds of edge. One kind the server itself records in {@code pg_depend} and enforces: a view
+     * over a table, an index over a column, a key over the index backing it. The other kind is read out of routine
+     * bodies, which PostgreSQL deliberately does not track - a body may name an object that does not exist yet, and
+     * dropping that object leaves the routine in place and broken. Only the second kind can be cut without losing
+     * ordering the server actually demands, and an edge out of a routine that closes a cycle with an object of any
+     * other kind is of that kind: the cycle means the object already depends on the routine, and no object
+     * PostgreSQL pins a routine to can itself be built on that routine.
+     * <p>
+     * Cutting only the edges to columns, as this did before, left the plain {@code VIEW} case alone: a view that calls
+     * a function whose body reads that same view. The script then created the view before the function and dropped the
+     * function before the view, and the server rejected both.
+     * <p>
+     * A cycle whose other end is itself a routine is left standing. There neither direction is enforced - bodies
+     * resolve at call time, so mutually recursive routines can be created in either order - and the cycle is worth
+     * keeping: it is what {@code DepcyFinder} reports back to a caller asking what an object depends on.
+     * <p>
+     * The one cycle this cannot rescue is a routine reached through a signature rather than a body - a domain whose
+     * CHECK calls a function that takes that same domain as an argument. PostgreSQL cannot build that pair in a single
+     * pass either, so no edge choice here produces a working script.
+     */
+    private void removeCycles() {
+        // Every vertex of a strongly connected component reaches every other
+        // one, so an edge from a routine to another vertex of its component
+        // always closes a cycle. The components are found once, in linear
+        // time, and the edges are collected before any is removed, so the cut
+        // does not depend on the order the routines are visited in.
+        var inspector = new GabowStrongConnectivityInspector<>(graph);
+        List<DefaultEdge> edgesToRemove = new ArrayList<>();
+
+        for (Set<IStatement> component : inspector.stronglyConnectedSets()) {
+            if (component.size() <= 1) {
+                continue;
+            }
+
+            // the graph holds the very vertex objects of the component, so
+            // membership is checked by reference, not by AbstractStatement.equals
+            Set<IStatement> members = Collections.newSetFromMap(new IdentityHashMap<>());
+            members.addAll(component);
+
+            for (IStatement st : component) {
+                if (!(st instanceof PgAbstractFunction)) {
+                    continue;
+                }
+
+                for (DefaultEdge edge : graph.outgoingEdgesOf(st)) {
+                    IStatement vertex = graph.getEdgeTarget(edge);
+                    if (!members.contains(vertex) || vertex == st.getParent()
+                            || vertex instanceof PgAbstractFunction) {
+                        // the containment edge to the own schema is structural, never a body reference;
+                        // and between two routines neither direction is enforced, so there is nothing to fix
+                        continue;
+                    }
+
+                    edgesToRemove.add(edge);
+
+                    if (vertex.getStatementType() == DbObjType.COLUMN) {
+                        // a body that reads a column reads its table as well, and that edge is just as weak
+                        DefaultEdge tableEdge = graph.getEdge(st, vertex.getParent());
+                        if (tableEdge != null) {
+                            edgesToRemove.add(tableEdge);
+                        }
+                    }
+                }
+            }
+        }
+
+        for (DefaultEdge edge : edgesToRemove) {
+            IStatement source = graph.getEdgeSource(edge);
+            IStatement target = graph.getEdgeTarget(edge);
+            if (graph.removeEdge(edge)) {
+                var msg = REMOVE_DEP.formatted(source.getQualifiedName(), target.getQualifiedName());
+                LOG.info(msg);
+            }
+        }
+    }
+
+    private void processDeps(IStatement st) {
+        for (ObjectReference dep : st.getDependencies()) {
+            IStatement depSt = db.getStatement(dep);
+            if (depSt != null && !st.equals(depSt)) {
+                graph.addEdge(st, depSt);
+            }
+        }
+    }
+
+    /**
+     * The only way to find this depcy is to compare refcolumns against all existing unique
+     * contraints/keys in reftable.
+     * Unfortunately they might not exist at the stage where {@link AbstractStatement#getDependencies()}
+     * are populated so we have to defer their lookup until here.
+     */
+    private void createFkeyToUnique(IConstraintFk con) {
+        Collection<String> refs = con.getForeignColumns();
+        if (refs.isEmpty()) {
+            return;
+        }
+
+        IStatement cont = db.getStatement(
+                new ObjectReference(con.getForeignSchema(), con.getForeignTable(), DbObjType.TABLE));
+
+        if (cont instanceof IStatementContainer c) {
+            for (IStatement refCon : c.getChildrenByType(DbObjType.CONSTRAINT)) {
+                if (refCon instanceof IConstraintPk fkCon && canBackForeignKey(refs, fkCon.getColumns())) {
+                    graph.addEdge(con, refCon);
+                }
+            }
+            for (IStatement ref : c.getChildrenByType(DbObjType.INDEX)) {
+                var refInd = (IIndex) ref;
+                if (refInd.isUnique() && refInd.canBackForeignKey(refs)) {
+                    graph.addEdge(con, refInd);
+                }
+            }
+        }
+    }
+
+    /**
+     * Tells whether a primary key or unique constraint over {@code keyColumns} can back a foreign key that references
+     * {@code refs}.
+     * <p>
+     * The server pairs the two column lists up in any order - PostgreSQL does so in {@code transformFkeyCheckAttrs} -
+     * so {@code FOREIGN KEY (x, y) REFERENCES p (b, a)} is a legal way to reference a key over {@code (a, b)}.
+     * Comparing the lists position by position would declare that pair unrelated, leave the edge out of the graph and
+     * cost the migration the DROP/CREATE pair that has to bracket a recreated key.
+     *
+     * @param refs       the columns named on the REFERENCES side of a foreign key
+     * @param keyColumns the columns of the candidate primary key or unique constraint
+     * @return true if the constraint is a candidate backing for such a key
+     */
+    private static boolean canBackForeignKey(Collection<String> refs, Collection<String> keyColumns) {
+        if (refs.size() != keyColumns.size()) {
+            return false;
+        }
+        List<String> sortedRefs = new ArrayList<>(refs);
+        List<String> sortedKey = new ArrayList<>(keyColumns);
+        Collections.sort(sortedRefs);
+        Collections.sort(sortedKey);
+        return sortedRefs.equals(sortedKey);
+    }
+
+    /**
      * Creates the connection between the column of a partitioned table and the
      * columns of its sections (child tables).
      * <br />
      * Partitioned tables cannot use the inheritance mechanism, as in simple tables.
-     * @param db database
      */
-    private void createChildColToPartTblCol(PgPartitionTable tbl, PgColumn col, IDatabase db) {
+    private void createChildColToPartTblCol(PgPartitionTable tbl, PgColumn col) {
         for (Inherits in : tbl.getInherits()) {
             IStatement parentTbl = db.getStatement(new ObjectReference(in.key(), in.value(), DbObjType.TABLE));
             if (parentTbl == null) {
@@ -325,7 +351,7 @@ public final class DepcyGraph {
             }
 
             if (parentTbl instanceof PgPartitionTable partTable) {
-                createChildColToPartTblCol(partTable, col, db);
+                createChildColToPartTblCol(partTable, col);
             } else {
                 String colName = col.getName();
                 IColumn parentCol = ((ITable) parentTbl).getColumn(colName);
@@ -345,9 +371,8 @@ public final class DepcyGraph {
      * Adds custom dependencies to the graph.
      *
      * @param dependencies list of custom dependency pairs to add
-     * @param db database
      */
-    private void addCustomDepcies(Collection<Dependency> dependencies, IDatabase db) {
+    public void addCustomDepcies(Collection<Dependency> dependencies) {
         if (dependencies == null) {
             return;
         }
