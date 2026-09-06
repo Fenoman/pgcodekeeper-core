@@ -19,13 +19,16 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Collection;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 
 import org.pgcodekeeper.core.analysis.AnalysisReplay;
 import org.pgcodekeeper.core.analysis.AnalysisReplayPayload;
+import org.pgcodekeeper.core.api.ComparisonDepth;
 import org.pgcodekeeper.core.database.api.loader.ComparisonExtensionContext;
 import org.pgcodekeeper.core.database.api.loader.IComparisonAnalysisLifecycle;
+import org.pgcodekeeper.core.database.api.loader.ProjectInputFingerprint;
 import org.pgcodekeeper.core.database.api.launcher.IAnalysisLauncher;
 import org.pgcodekeeper.core.database.base.loader.AbstractDumpLoader;
 import org.pgcodekeeper.core.database.base.loader.AbstractLibraryLoader;
@@ -44,13 +47,21 @@ import org.pgcodekeeper.core.settings.ISettings;
 public class PgProjectLoader extends AbstractProjectLoader<PgDatabase>
         implements IComparisonAnalysisLifecycle {
 
+    @FunctionalInterface
+    public interface InputFingerprintValidator {
+        void validate(List<ProjectInputFingerprint> inputs, ISettings settings)
+                throws IOException, InterruptedException;
+    }
+
     private volatile boolean reusableModelCaptureEnabled;
+    private ComparisonDepth reusableModelDepth = ComparisonDepth.FULL;
     private volatile AnalysisReplayPayload analysisReplayPayload;
     private volatile boolean analysisReplayed;
     private boolean loadStarted;
     private boolean comparisonAnalysisApproved;
     private ReusableProjectRoutineBodySnapshot pendingRoutineSnapshot;
     private ReusableProjectRoutineBodySnapshot completedRoutineSnapshot;
+    private InputFingerprintValidator inputFingerprintValidator;
 
     public PgProjectLoader(Path dirPath, ISettings settings) {
         super(dirPath, settings, new PgWorkDirs(AbstractWorkDirs.resolveAltDirsFile(dirPath)));
@@ -98,19 +109,21 @@ public class PgProjectLoader extends AbstractProjectLoader<PgDatabase>
         db.sortColumns();
         if (reusableModelCaptureEnabled) {
             ReusableProjectRoutineBodySnapshot snapshot =
-                    ReusableProjectRoutineBodySnapshot.capture(db);
+                    ReusableProjectRoutineBodySnapshot.capture(db, reusableModelDepth);
             // Intended trade-off: this cold run pays for every later warm one.
             // The matched-body skip drops the analysis of a routine body that
             // is proven byte-identical to the database side, which leaves
             // that routine only partially analyzed in the project model. Such
             // a model is correct for this one comparison but not for the next
-            // one against a different database, so a model that is going to be
-            // retained must be analyzed in full. The extra cold-run cost is
+            // one against a different database, so a model retained for FULL
+            // comparisons must be analyzed in full. The extra cold-run cost is
             // reported through isReusableModelCaptureEnabled() on the side
             // stage telemetry.
-            for (IAnalysisLauncher launcher : db.getAnalysisLaunchers()) {
-                if (launcher instanceof PgFuncProcAnalysisLauncher routineLauncher) {
-                    routineLauncher.disableSkipMatchedBodyAnalysis();
+            if (reusableModelDepth == ComparisonDepth.FULL) {
+                for (IAnalysisLauncher launcher : db.getAnalysisLaunchers()) {
+                    if (launcher instanceof PgFuncProcAnalysisLauncher routineLauncher) {
+                        routineLauncher.disableSkipMatchedBodyAnalysis();
+                    }
                 }
             }
             synchronized (this) {
@@ -120,6 +133,35 @@ public class PgProjectLoader extends AbstractProjectLoader<PgDatabase>
             }
         }
         return db;
+    }
+
+    /**
+     * Enables input fingerprint capture and validates the consumed files on
+     * this loader's worker in a coordinated comparison, after extensions have
+     * received the structural model. Validation can overlap the peer's load
+     * without delaying the project catalog that peer needs. A validation
+     * failure fails the comparison; reusable results remain unavailable until
+     * the whole coordinated comparison succeeds. Standalone loads only capture
+     * fingerprints and do not invoke the validator.
+     *
+     * @param validator one-shot validation of the completed input fingerprints
+     * @throws IllegalStateException if loading already started
+     */
+    public synchronized void setInputFingerprintValidator(InputFingerprintValidator validator) {
+        if (loadStarted) {
+            throw new IllegalStateException("Input validation must be installed before loading");
+        }
+        inputFingerprintValidator = Objects.requireNonNull(validator, "validator");
+        enableInputFingerprintCapture();
+    }
+
+    @Override
+    public void comparisonStructureLoaded() throws IOException, InterruptedException {
+        InputFingerprintValidator validator = inputFingerprintValidator;
+        inputFingerprintValidator = null;
+        if (validator != null) {
+            validator.validate(getCapturedInputFingerprints(), settings);
+        }
     }
 
     @Override
@@ -172,6 +214,18 @@ public class PgProjectLoader extends AbstractProjectLoader<PgDatabase>
      * Enables one reusable-model snapshot for this coordinated load.
      */
     public synchronized void enableReusableModelCapture() {
+        enableReusableModelCapture(ComparisonDepth.FULL);
+    }
+
+    /**
+     * Captures routine bodies for a model loaded to the requested depth.
+     * Structural captures become available only after the coordinated load
+     * succeeds and must be reused exclusively for structural comparisons.
+     *
+     * @param depth depth that the comparison coordinator will load
+     */
+    public synchronized void enableReusableModelCapture(ComparisonDepth depth) {
+        Objects.requireNonNull(depth, "depth");
         if (loadStarted) {
             throw new IllegalStateException(
                     "Reusable model capture must be enabled before loading");
@@ -184,6 +238,7 @@ public class PgProjectLoader extends AbstractProjectLoader<PgDatabase>
             throw new IllegalStateException(
                     "Reusable model capture is not supported with additional schema exclusions");
         }
+        reusableModelDepth = depth;
         reusableModelCaptureEnabled = true;
         comparisonAnalysisApproved = false;
         pendingRoutineSnapshot = null;
@@ -197,7 +252,8 @@ public class PgProjectLoader extends AbstractProjectLoader<PgDatabase>
 
     /**
      * Transfers the snapshot approved after both comparison sides completed
-     * full analysis. Calls made earlier return empty without consuming it.
+     * the requested depth and the comparison succeeded. Calls made earlier
+     * return empty without consuming it.
      */
     public synchronized Optional<ReusableProjectRoutineBodySnapshot>
             takeReusableProjectRoutineBodySnapshot() {
@@ -215,7 +271,8 @@ public class PgProjectLoader extends AbstractProjectLoader<PgDatabase>
 
     @Override
     public synchronized void comparisonSucceeded() {
-        if (reusableModelCaptureEnabled && comparisonAnalysisApproved
+        if (reusableModelCaptureEnabled
+                && (comparisonAnalysisApproved || reusableModelDepth == ComparisonDepth.STRUCTURAL_ONLY)
                 && pendingRoutineSnapshot != null) {
             completedRoutineSnapshot = pendingRoutineSnapshot;
             pendingRoutineSnapshot = null;
@@ -241,7 +298,8 @@ public class PgProjectLoader extends AbstractProjectLoader<PgDatabase>
     public void close() throws IOException {
         synchronized (this) {
             loadStarted = true;
-            if (!comparisonAnalysisApproved) {
+            inputFingerprintValidator = null;
+            if (!comparisonAnalysisApproved && reusableModelDepth == ComparisonDepth.FULL) {
                 pendingRoutineSnapshot = null;
             }
         }

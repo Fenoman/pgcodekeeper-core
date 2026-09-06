@@ -15,12 +15,25 @@
  *******************************************************************************/
 package org.pgcodekeeper.core.database.api.loader;
 
+import java.io.IOException;
+
 /**
  * Optional loader lifecycle notified only by the coordinated comparison path.
  * Implementations may prepare a reusable result after both sides complete
  * analysis, but must not expose it before the whole comparison succeeds.
  */
 public interface IComparisonAnalysisLifecycle {
+
+    /**
+     * Called on the side's worker after its structural model has been shared
+     * with comparison extensions, before joining the structural barrier.
+     * Fallible input validation may run here without delaying publication of
+     * the catalog that the peer needs to finish loading. Reusable results must
+     * remain private until the whole comparison succeeds.
+     */
+    default void comparisonStructureLoaded() throws IOException, InterruptedException {
+        // Optional validation after extension publication.
+    }
 
     /**
      * Called after both comparison sides returned their analyzed models. This

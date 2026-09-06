@@ -364,11 +364,14 @@ final class ComparisonLoaderCoordinator {
             IDatabase database = analyze
                     ? loader.loadAndAnalyze()
                     : loader.load();
-            long telemetryElapsed = state.stageTelemetry.elapsed(telemetryStart);
             database = requireDatabase(side, database);
             if (!analyze) {
                 state.extensions.sideLoaded(side, database);
+                if (loader instanceof IComparisonAnalysisLifecycle lifecycle) {
+                    lifecycle.comparisonStructureLoaded();
+                }
             }
+            long telemetryElapsed = state.stageTelemetry.elapsed(telemetryStart);
             recordSideLoadElapsed(state, side, loader,
                     analyze || !state.analysisPlanned, start);
             state.stageTelemetry.publish(sideStage(side, analyze), telemetryElapsed,

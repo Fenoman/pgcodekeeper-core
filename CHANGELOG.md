@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Changed
 
+- Added reuse of a structural PostgreSQL project model after a successful comparison. The retained routine-body snapshot preserves JDBC body exchange without reparsing the project; the structural loader rejects full analysis.
+- PostgreSQL project loaders can validate captured input fingerprints on their worker after parsing, allowing the validation to overlap the other comparison side. Validation errors and cancellation fail the comparison without publishing a reusable snapshot.
 - PostgreSQL table catalog reads use a stable row order, allowing the persistent row cache to reuse an unchanged database snapshot without repeating the table hash query. A changed snapshot still validates the catalog before reusing cached rows.
 - PostgreSQL parallel catalog readers open and prepare their worker connections concurrently on the existing reader pool. Catalog reads wait for every worker to import the shared snapshot; setup failures retain sequential fallback, and connections returned after cancellation are closed.
 

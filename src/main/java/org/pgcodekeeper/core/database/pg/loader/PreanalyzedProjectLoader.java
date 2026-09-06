@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
 
+import org.pgcodekeeper.core.api.ComparisonDepth;
 import org.pgcodekeeper.core.database.api.loader.ComparisonExtensionContext;
 import org.pgcodekeeper.core.database.api.loader.IProjectLoader;
 import org.pgcodekeeper.core.database.pg.routine.ReusableProjectRoutineBodySnapshot;
@@ -62,6 +63,14 @@ public final class PreanalyzedProjectLoader implements IProjectLoader {
         if (!database.getAnalysisLaunchers().isEmpty()) {
             throw new IllegalArgumentException(
                     "Reusable project model must be fully analyzed");
+        }
+        // A structural model releases its launchers exactly like an analyzed
+        // one, so the emptiness checked above cannot tell them apart. The
+        // capture depth is the only witness that routine bodies were analyzed.
+        if (routineSnapshot.depth() != ComparisonDepth.FULL) {
+            throw new IllegalArgumentException(
+                    "Routine snapshot was captured for a structural comparison, "
+                            + "and a preanalyzed project loader requires a fully analyzed model");
         }
         if (!routineSnapshot.isCompatibleWith(database)) {
             throw new IllegalArgumentException(

@@ -22,6 +22,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
+import org.pgcodekeeper.core.api.ComparisonDepth;
 import org.pgcodekeeper.core.database.api.launcher.IAnalysisLauncher;
 import org.pgcodekeeper.core.database.pg.parser.launcher.PgFuncProcAnalysisLauncher;
 import org.pgcodekeeper.core.database.pg.schema.PgAbstractFunction;
@@ -29,7 +30,7 @@ import org.pgcodekeeper.core.database.pg.schema.PgDatabase;
 import org.pgcodekeeper.core.database.pg.schema.PgSchema;
 
 /**
- * Immutable routine-body payload retained with one fully analyzed project
+ * Immutable routine-body payload retained with one completed project
  * model. Each comparison creates a fresh one-shot catalog from this snapshot.
  * The owner must hold the same exclusive generation lease as the associated
  * model while a catalog is in use.
@@ -37,24 +38,37 @@ import org.pgcodekeeper.core.database.pg.schema.PgSchema;
 public final class ReusableProjectRoutineBodySnapshot {
 
     private final PgDatabase sourceDatabase;
+    private final ComparisonDepth depth;
     private final Map<RoutineIdentity, Entry> entries;
     private final Set<RoutineIdentity> ambiguous;
 
     private ReusableProjectRoutineBodySnapshot(PgDatabase sourceDatabase,
+            ComparisonDepth depth,
             Map<RoutineIdentity, Entry> entries,
             Set<RoutineIdentity> ambiguous) {
         this.sourceDatabase = Objects.requireNonNull(
                 sourceDatabase, "sourceDatabase");
+        this.depth = Objects.requireNonNull(depth, "depth");
         this.entries = Map.copyOf(entries);
         this.ambiguous = Set.copyOf(ambiguous);
     }
 
     /**
      * Captures exact final-model identities and immutable body payloads before
-     * full analysis releases the project launchers.
+     * the comparison releases the project launchers.
      */
     public static ReusableProjectRoutineBodySnapshot capture(PgDatabase database) {
+        return capture(database, ComparisonDepth.FULL);
+    }
+
+    /**
+     * Captures a model for one comparison depth. Structural snapshots retain
+     * the canonical body and fingerprint but release the raw analysis input.
+     */
+    public static ReusableProjectRoutineBodySnapshot capture(PgDatabase database,
+            ComparisonDepth depth) {
         Objects.requireNonNull(database, "database");
+        Objects.requireNonNull(depth, "depth");
         var entries = new LinkedHashMap<RoutineIdentity, Entry>();
         var ambiguous = new HashSet<>(
                 database.copyProjectRoutineBodyDuplicates());
@@ -69,6 +83,9 @@ public final class ReusableProjectRoutineBodySnapshot {
                 continue;
             }
             Entry entry = candidate.snapshotEntry();
+            if (depth == ComparisonDepth.STRUCTURAL_ONLY) {
+                entry = new Entry(entry.identity(), entry.body().withoutRaw(), entry.authorization());
+            }
             RoutineIdentity identity = entry.identity();
             if (ambiguous.contains(identity)) {
                 continue;
@@ -80,7 +97,16 @@ public final class ReusableProjectRoutineBodySnapshot {
             }
         }
         return new ReusableProjectRoutineBodySnapshot(
-                database, entries, ambiguous);
+                database, depth, entries, ambiguous);
+    }
+
+    /**
+     * Returns the comparison depth this capture was made for. A model that
+     * released its launchers looks exactly like an analyzed one, so this is
+     * the only witness a consumer requiring full analysis can check.
+     */
+    public ComparisonDepth depth() {
+        return depth;
     }
 
     /**

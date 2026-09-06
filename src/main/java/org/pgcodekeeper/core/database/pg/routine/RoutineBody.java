@@ -53,7 +53,16 @@ public final class RoutineBody {
     }
 
     public String raw() {
+        if (raw == null) {
+            throw new UnsupportedOperationException(
+                    "A structural routine snapshot cannot supply text for full analysis");
+        }
         return raw;
+    }
+
+    /** Retains only the canonical model text and its original fingerprint. */
+    RoutineBody withoutRaw() {
+        return new RoutineBody(null, canonical, measure);
     }
 
     public String canonical() {

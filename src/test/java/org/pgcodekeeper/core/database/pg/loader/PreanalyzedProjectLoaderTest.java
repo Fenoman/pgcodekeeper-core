@@ -15,6 +15,7 @@
  *******************************************************************************/
 package org.pgcodekeeper.core.database.pg.loader;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -24,10 +25,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -35,15 +38,24 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.Isolated;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.pgcodekeeper.core.api.ComparisonDepth;
 import org.pgcodekeeper.core.api.LoadedComparison;
 import org.pgcodekeeper.core.api.PgCodeKeeperApi;
 import org.pgcodekeeper.core.database.api.loader.ComparisonLoaderFactories;
+import org.pgcodekeeper.core.database.api.loader.ComparisonExtensionContext;
+import org.pgcodekeeper.core.database.api.loader.ComparisonExtensionKey;
+import org.pgcodekeeper.core.database.api.loader.ComparisonSide;
 import org.pgcodekeeper.core.database.api.loader.IComparisonAnalysisLifecycle;
+import org.pgcodekeeper.core.database.api.loader.IComparisonExtensionBinding;
 import org.pgcodekeeper.core.database.api.loader.ILoader;
 import org.pgcodekeeper.core.database.api.schema.IDatabase;
 import org.pgcodekeeper.core.database.pg.PgDatabaseProvider;
@@ -70,7 +82,276 @@ class PreanalyzedProjectLoaderTest {
             $function$;
             """;
 
+    private static final String DATABASE_FUNCTION = """
+            CREATE FUNCTION public.answer(p integer)
+            RETURNS integer
+            LANGUAGE plpgsql
+            AS $function$
+            BEGIN
+                RETURN p + 2;
+            END
+            $function$;
+            """;
+
     private final PgDatabaseProvider provider = new PgDatabaseProvider();
+
+    @Test
+    void inputValidationStartsAfterExtensionsReceiveTheProject(@TempDir Path root)
+            throws Exception {
+        Path project = root.resolve("project");
+        Path remote = root.resolve("remote.sql");
+        writeProject(project);
+        Files.writeString(remote, "CREATE SCHEMA public;");
+        var published = new AtomicBoolean();
+        var validated = new AtomicInteger();
+        var key = new ComparisonExtensionKey<>("input-validation-order", String.class,
+                (oldEndpoint, newEndpoint) -> Optional.of(new IComparisonExtensionBinding() {
+                    @Override
+                    public void sideLoaded(ComparisonSide side, IDatabase database) {
+                        if (side == ComparisonSide.OLD) {
+                            published.set(true);
+                        }
+                    }
+                }));
+        var factories = new ComparisonLoaderFactories(settings -> {
+            var loader = new PgProjectLoader(project, settings) {
+                @Override
+                public void registerComparisonExtensions(ComparisonExtensionContext context) {
+                    super.registerComparisonExtensions(context);
+                    context.register(key, "project");
+                }
+            };
+            loader.enableReusableModelCapture(ComparisonDepth.STRUCTURAL_ONLY);
+            loader.setInputFingerprintValidator((inputs, sideSettings) -> {
+                assertTrue(published.get(),
+                        "Input validation must not delay the project catalog needed by NEW");
+                validated.incrementAndGet();
+            });
+            return loader;
+        }, settings -> new PgDumpLoader(remote, settings) {
+            @Override
+            public void registerComparisonExtensions(ComparisonExtensionContext context) {
+                context.register(key, "remote");
+            }
+        });
+
+        PgCodeKeeperApi.loadForComparison(factories, new CoreSettings(),
+                ComparisonDepth.STRUCTURAL_ONLY);
+        assertEquals(1, validated.get());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void inputValidationFailureNeverPublishesStructuralSnapshot(boolean cancelled, @TempDir Path root)
+            throws Exception {
+        Path project = root.resolve("project");
+        Path remote = root.resolve("remote.sql");
+        writeProject(project);
+        Files.writeString(remote, "CREATE SCHEMA public;");
+        var projectLoader = new AtomicReference<PgProjectLoader>();
+        var callbackCalls = new AtomicInteger();
+        var fileDigest = MessageDigest.getInstance("SHA-256");
+        var validationFailure = new IOException("input validation failed");
+        var cancellation = new InterruptedException("input validation cancelled");
+        var factories = new ComparisonLoaderFactories(settings -> {
+            var loader = provider.getProjectLoader(project, settings);
+            loader.enableReusableModelCapture(ComparisonDepth.STRUCTURAL_ONLY);
+            loader.setInputFingerprintValidator((inputs, sideSettings) -> {
+                callbackCalls.incrementAndGet();
+                assertSame(settings, sideSettings);
+                assertEquals(3, inputs.size());
+                assertTrue(loader.takeReusableProjectRoutineBodySnapshot().isEmpty());
+                for (var input : inputs) {
+                    assertArrayEquals(fileDigest.digest(Files.readAllBytes(input.path())),
+                            input.sha256());
+                }
+                if (cancelled) {
+                    throw cancellation;
+                }
+                throw validationFailure;
+            });
+            projectLoader.set(loader);
+            return loader;
+        }, settings -> provider.getDumpLoader(remote, settings));
+
+        if (cancelled) {
+            assertSame(cancellation, assertThrows(InterruptedException.class, () ->
+                    PgCodeKeeperApi.loadForComparison(factories, new CoreSettings(),
+                            ComparisonDepth.STRUCTURAL_ONLY)));
+        } else {
+            assertSame(validationFailure, assertThrows(IOException.class, () ->
+                    PgCodeKeeperApi.loadForComparison(factories, new CoreSettings(),
+                            ComparisonDepth.STRUCTURAL_ONLY)));
+        }
+        assertEquals(1, callbackCalls.get());
+        assertTrue(projectLoader.get().takeReusableProjectRoutineBodySnapshot().isEmpty());
+        assertThrows(IllegalStateException.class, () ->
+                projectLoader.get().setInputFingerprintValidator((inputs, settings) -> { }));
+    }
+
+    @Test
+    void structuralModelKeepsRoutineExchangeAndRejectsFullAnalysis(@TempDir Path root)
+            throws Exception {
+        Path project = root.resolve("project");
+        Path remote = root.resolve("remote.sql");
+        writeProject(project);
+        Files.writeString(remote, "CREATE SCHEMA public; CREATE TABLE public.items (id int, label text);");
+        var seedLoader = new AtomicReference<PgProjectLoader>();
+        LoadedComparison seed = PgCodeKeeperApi.loadForComparison(
+                new ComparisonLoaderFactories(settings -> {
+                    var loader = provider.getProjectLoader(project, settings);
+                    loader.enableReusableModelCapture(ComparisonDepth.STRUCTURAL_ONLY);
+                    seedLoader.set(loader);
+                    return loader;
+                }, settings -> provider.getDumpLoader(remote, settings)),
+                new CoreSettings(), ComparisonDepth.STRUCTURAL_ONLY);
+        var snapshot = seedLoader.get().takeReusableProjectRoutineBodySnapshot().orElseThrow();
+        var database = (PgDatabase) seed.oldDatabase();
+        assertTrue(database.getAnalysisLaunchers().isEmpty());
+        try (var catalog = snapshot.newCatalog(database)) {
+            assertEquals(1, catalog.candidateCount(),
+                    "releasing structural launchers must not discard the reusable routine body");
+            var function = database.getSchema("public").getFunction("answer(integer)");
+            var candidate = catalog.removeCandidate(
+                    org.pgcodekeeper.core.database.pg.routine.RoutineIdentity.from(function));
+            var body = candidate.shareTo(new DeferredRoutineBodySource(candidate.authorization()));
+            assertFalse(body.canonical().isBlank());
+            assertEquals(candidate.authorization().fingerprint(), body.measure());
+            assertThrows(UnsupportedOperationException.class, body::raw,
+                    "a structural snapshot must not retain raw text used only by full analysis");
+        }
+        var factories = new ComparisonLoaderFactories(settings ->
+                new PreloadedStructuralProjectLoader(database, snapshot, settings, "project"),
+                settings -> provider.getDumpLoader(remote, settings));
+        PgRoutineBodyAnalysisStats.reset();
+        var warm = PgCodeKeeperApi.loadForComparison(factories,
+                new CoreSettings(), ComparisonDepth.STRUCTURAL_ONLY);
+        assertSame(database, warm.oldDatabase());
+        assertEquals(0, PgRoutineBodyAnalysisStats.getParsedBodies());
+        var fresh = PgCodeKeeperApi.loadForComparison(
+                factories(project, remote, new AtomicReference<>(), false),
+                new CoreSettings(), ComparisonDepth.STRUCTURAL_ONLY);
+        assertEquals(treeSnapshot(PgCodeKeeperApi.createTree(fresh)),
+                treeSnapshot(PgCodeKeeperApi.createTree(warm)));
+        assertThrows(UnsupportedOperationException.class, () ->
+                PgCodeKeeperApi.loadForComparison(factories, new CoreSettings(), ComparisonDepth.FULL));
+    }
+
+    @Test
+    void preanalyzedLoaderRejectsAStructuralSnapshot(@TempDir Path root) throws Exception {
+        Path project = root.resolve("project");
+        Path remote = root.resolve("remote.sql");
+        writeProject(project);
+        Files.writeString(remote, "CREATE SCHEMA public;");
+        var seedLoader = new AtomicReference<PgProjectLoader>();
+        LoadedComparison seed = PgCodeKeeperApi.loadForComparison(
+                structuralCapture(project, remote, seedLoader),
+                new CoreSettings(), ComparisonDepth.STRUCTURAL_ONLY);
+        var snapshot = seedLoader.get().takeReusableProjectRoutineBodySnapshot().orElseThrow();
+        var database = (PgDatabase) seed.oldDatabase();
+        assertTrue(database.getAnalysisLaunchers().isEmpty(),
+                "launchers alone cannot separate a structural model from an analyzed one");
+
+        var settings = new CoreSettings();
+        var rejection = assertThrows(IllegalArgumentException.class, () ->
+                new PreanalyzedProjectLoader(database, snapshot, settings, "project"));
+        assertTrue(rejection.getMessage().contains("structural comparison"),
+                rejection.getMessage());
+        assertTrue(rejection.getMessage().contains("fully analyzed model"),
+                rejection.getMessage());
+    }
+
+    @Test
+    void structuralExchangeRefusesARoutineBodyThatDiffersFromTheComparedDatabase(
+            @TempDir Path root) throws Exception {
+        Path project = root.resolve("project");
+        Path remote = root.resolve("remote.sql");
+        writeProject(project);
+        Files.writeString(remote, "CREATE SCHEMA public;");
+        var seedLoader = new AtomicReference<PgProjectLoader>();
+        LoadedComparison seed = PgCodeKeeperApi.loadForComparison(
+                structuralCapture(project, remote, seedLoader),
+                new CoreSettings(), ComparisonDepth.STRUCTURAL_ONLY);
+        var snapshot = seedLoader.get().takeReusableProjectRoutineBodySnapshot().orElseThrow();
+        var database = (PgDatabase) seed.oldDatabase();
+        var identity = org.pgcodekeeper.core.database.pg.routine.RoutineIdentity.from(
+                database.getSchema("public").getFunction("answer(integer)"));
+
+        // same signature, different body: the compared side authorizes reuse
+        // only for its own fingerprint, so the exchange must refuse the project
+        // payload instead of handing it over as if the bodies were equal
+        Path compared = root.resolve("compared");
+        writeProject(compared, DATABASE_FUNCTION);
+        var comparedLoader = provider.getProjectLoader(compared, new CoreSettings());
+        comparedLoader.enableReusableModelCapture();
+        try (var comparedCatalog = ProjectRoutineBodyCatalog.build(comparedLoader.load());
+                var catalog = snapshot.newCatalog(database)) {
+            var comparedAuthorization =
+                    comparedCatalog.removeCandidate(identity).authorization();
+            var candidate = catalog.removeCandidate(identity);
+            assertFalse(comparedAuthorization.matches(candidate.authorization()),
+                    "a differing body must never authorize exact reuse");
+            var mismatch = assertThrows(IllegalArgumentException.class, () ->
+                    candidate.shareTo(new DeferredRoutineBodySource(comparedAuthorization)));
+            assertEquals("Routine body authorization mismatch", mismatch.getMessage());
+        } finally {
+            comparedLoader.close();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void structuralSnapshotWaitsForSuccessfulPeerClose(boolean failClose, @TempDir Path root)
+            throws Exception {
+        Path project = root.resolve("project");
+        writeProject(project);
+        var peer = new BlockingAnalysisLoader(false);
+        IOException closeFailure = failClose ? new IOException("peer close rejected") : null;
+        peer.blockClose(closeFailure);
+        var projectLoader = new AtomicReference<PgProjectLoader>();
+        ExecutorService owner = Executors.newSingleThreadExecutor();
+        Future<LoadedComparison> comparison = owner.submit(() ->
+                PgCodeKeeperApi.loadForComparison(new ComparisonLoaderFactories(settings -> {
+                    var loader = provider.getProjectLoader(project, settings);
+                    loader.enableReusableModelCapture(ComparisonDepth.STRUCTURAL_ONLY);
+                    projectLoader.set(loader);
+                    return loader;
+                }, settings -> peer.withSettings(settings)), new CoreSettings(),
+                        ComparisonDepth.STRUCTURAL_ONLY));
+        try {
+            assertTrue(peer.closeEntered.await(5, TimeUnit.SECONDS));
+            assertTrue(projectLoader.get().takeReusableProjectRoutineBodySnapshot().isEmpty());
+            assertEquals(1, peer.analysisEntered.getCount(), "structural loading must not run analysis");
+            peer.releaseClose.countDown();
+            if (failClose) {
+                var failure = assertThrows(ExecutionException.class, () -> comparison.get(5, TimeUnit.SECONDS));
+                assertSame(closeFailure, failure.getCause());
+                assertTrue(projectLoader.get().takeReusableProjectRoutineBodySnapshot().isEmpty());
+            } else {
+                comparison.get(5, TimeUnit.SECONDS);
+                assertTrue(projectLoader.get().takeReusableProjectRoutineBodySnapshot().isPresent());
+                assertTrue(projectLoader.get().takeReusableProjectRoutineBodySnapshot().isEmpty());
+            }
+        } finally {
+            peer.releaseClose.countDown();
+            comparison.cancel(true);
+            owner.shutdownNow();
+            assertTrue(owner.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void defaultCaptureStillRequiresFullAnalysis(@TempDir Path root) throws Exception {
+        Path project = root.resolve("project");
+        Path remote = root.resolve("remote.sql");
+        writeProject(project);
+        Files.writeString(remote, "CREATE SCHEMA public;");
+        var loader = new AtomicReference<PgProjectLoader>();
+        PgCodeKeeperApi.loadForComparison(factories(project, remote, loader, true),
+                new CoreSettings(), ComparisonDepth.STRUCTURAL_ONLY);
+        assertTrue(loader.get().takeReusableProjectRoutineBodySnapshot().isEmpty(),
+                "the existing capture API must never publish a structural result as analyzed");
+    }
 
     @Test
     void preanalyzedOldModelUsesBothCoordinatorPhasesWithoutReparseAndMatchesFreshTree(
@@ -465,13 +746,27 @@ class PreanalyzedProjectLoaderTest {
         }, settings -> provider.getDumpLoader(database, settings));
     }
 
+    private ComparisonLoaderFactories structuralCapture(Path project, Path database,
+            AtomicReference<PgProjectLoader> loaderRef) {
+        return new ComparisonLoaderFactories(settings -> {
+            var loader = provider.getProjectLoader(project, settings);
+            loader.enableReusableModelCapture(ComparisonDepth.STRUCTURAL_ONLY);
+            loaderRef.set(loader);
+            return loader;
+        }, settings -> provider.getDumpLoader(database, settings));
+    }
+
     private static void writeProject(Path project) throws IOException {
+        writeProject(project, PROJECT_FUNCTION);
+    }
+
+    private static void writeProject(Path project, String function) throws IOException {
         write(project.resolve("SCHEMA/public/public.sql"),
                 "CREATE SCHEMA public;");
         write(project.resolve("SCHEMA/public/TABLE/items.sql"),
                 "CREATE TABLE public.items (id integer);");
         write(project.resolve("SCHEMA/public/FUNCTION/answer.sql"),
-                PROJECT_FUNCTION);
+                function);
     }
 
     private static void write(Path path, String sql) throws IOException {
