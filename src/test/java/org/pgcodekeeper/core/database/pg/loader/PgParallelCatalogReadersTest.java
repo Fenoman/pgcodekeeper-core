@@ -18,6 +18,8 @@ package org.pgcodekeeper.core.database.pg.loader;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -25,12 +27,15 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.sql.Connection;
+import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -38,6 +43,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -71,6 +77,218 @@ class PgParallelCatalogReadersTest {
                     + "'hex') AS __pgck_h, __pgck_r.*";
     private static final String WARM_CACHE_QUERY_PREFIX =
             "WITH __pgck_hashes AS (";
+
+    @Test
+    void remainingWorkerConnectionsOpenConcurrently() throws Exception {
+        LoadResult serial = load(fixture(), 0);
+        ScriptedPgCatalog catalog = fixture();
+        var entered = new CountDownLatch(2);
+        var release = new CountDownLatch(1);
+        catalog.onConnectionOpening(identity -> {
+            if (identity > 3) {
+                entered.countDown();
+                try {
+                    release.await();
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException(ex);
+                }
+            }
+        });
+        ExecutorService owner = Executors.newSingleThreadExecutor();
+        try {
+            Future<LoadResult> loading = owner.submit(() -> load(catalog, PARALLEL_WORKERS));
+            assertTrue(entered.await(5, TimeUnit.SECONDS),
+                    "both remaining connections must start before either acquisition completes");
+            release.countDown();
+            LoadResult result = loading.get(10, TimeUnit.SECONDS);
+            assertEquals(serial.dump(), result.dump());
+            assertEquals(serial.launcherSequence(), result.launcherSequence());
+            assertEquals(catalog.getConnectionCount(), catalog.getConnectionCloseCount());
+        } finally {
+            release.countDown();
+            owner.shutdownNow();
+            assertTrue(owner.awaitTermination(10, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void snapshotImportsOverlapAndFinishBeforeCatalogReadersStart() throws Exception {
+        LoadResult serial = load(fixture(), 0);
+        ScriptedPgCatalog catalog = fixture();
+        var entered = new CountDownLatch(PARALLEL_WORKERS);
+        Map<Integer, CountDownLatch> gates = new ConcurrentHashMap<>();
+        catalog.onSnapshotImport(identity -> {
+            CountDownLatch gate = gates.computeIfAbsent(identity,
+                    key -> new CountDownLatch(1));
+            entered.countDown();
+            gate.await();
+        });
+        ExecutorService owner = Executors.newSingleThreadExecutor();
+        try {
+            Future<LoadResult> loading = owner.submit(() -> load(catalog, PARALLEL_WORKERS));
+            assertTrue(entered.await(5, TimeUnit.SECONDS),
+                    "all lane snapshot imports must start before any import completes");
+            // The probe lane connects first, so ascending identity finishes the
+            // lanes in the order a partial barrier would wait for them.
+            List<Integer> laneIdentities = new ArrayList<>(gates.keySet());
+            Collections.sort(laneIdentities);
+            assertEquals(PARALLEL_WORKERS, laneIdentities.size());
+            for (int i = 0; i < PARALLEL_WORKERS - 1; i++) {
+                gates.get(laneIdentities.get(i)).countDown();
+                awaitSnapshotImports(catalog, i + 1);
+                assertNoCatalogReaderQueries(catalog, (i + 1) + " of " + PARALLEL_WORKERS
+                        + " lanes imported the snapshot, the readers must still wait");
+            }
+            gates.get(laneIdentities.get(PARALLEL_WORKERS - 1)).countDown();
+            LoadResult result = loading.get(10, TimeUnit.SECONDS);
+            assertCatalogReadersStartAfterLastSnapshotImport(catalog);
+            assertEquals(serial.dump(), result.dump());
+            assertEquals(serial.launcherSequence(), result.launcherSequence());
+            assertEquals(catalog.getConnectionCount(), catalog.getConnectionCloseCount());
+        } finally {
+            gates.values().forEach(CountDownLatch::countDown);
+            owner.shutdownNow();
+            assertTrue(owner.awaitTermination(10, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void connectionReturningAfterOwnerInterruptionIsClosed() throws Exception {
+        ScriptedPgCatalog catalog = fixture();
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var lateClosed = new CountDownLatch(1);
+        var ownerExited = new CountDownLatch(1);
+        var failure = new AtomicReference<Throwable>();
+        catalog.onConnectionOpening(identity -> {
+            if (identity == 4) {
+                entered.countDown();
+                // A JDBC connect may ignore interruption until its socket timeout.
+                boolean interrupted = false;
+                while (release.getCount() != 0) {
+                    try {
+                        release.await();
+                    } catch (InterruptedException ex) {
+                        interrupted = true;
+                    }
+                }
+                if (interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        });
+        catalog.onConnectionClosed(identity -> {
+            if (identity == 4) {
+                lateClosed.countDown();
+            }
+        });
+        Thread owner = new Thread(() -> {
+            try {
+                load(catalog, PARALLEL_WORKERS);
+            } catch (Throwable ex) {
+                failure.set(ex);
+            } finally {
+                ownerExited.countDown();
+            }
+        }, "parallel-catalog-setup-test");
+        owner.setDaemon(true);
+        owner.start();
+        try {
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            owner.interrupt();
+            assertTrue(ownerExited.await(5, TimeUnit.SECONDS),
+                    "the cancelled owner must not wait for an uninterruptible connection attempt");
+            assertInstanceOf(InterruptedException.class, failure.get());
+            release.countDown();
+            assertTrue(lateClosed.await(5, TimeUnit.SECONDS),
+                    "an abandoned connection must close when acquisition eventually returns");
+            assertEquals(catalog.getConnectionCount(), catalog.getConnectionCloseCount());
+        } finally {
+            release.countDown();
+            owner.interrupt();
+            owner.join(10_000);
+            assertTrue(!owner.isAlive());
+        }
+    }
+
+    @Test
+    void failedSnapshotImportWaitsForPeersBeforeSequentialFallback() throws Exception {
+        LoadResult serial = load(fixture(), 0);
+        ScriptedPgCatalog catalog = fixture();
+        var peerEntered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        catalog.onSnapshotImport(identity -> {
+            if (identity == 4) {
+                throw new SQLException("Snapshot import rejected");
+            }
+            if (identity == 5) {
+                peerEntered.countDown();
+                release.await();
+            }
+        });
+        ExecutorService owner = Executors.newSingleThreadExecutor();
+        try {
+            Future<LoadResult> loading = owner.submit(() -> load(catalog, PARALLEL_WORKERS));
+            assertTrue(peerEntered.await(5, TimeUnit.SECONDS));
+            assertFalse(loading.isDone(), "fallback must wait for the other setup attempts");
+            assertTrue(catalog.getJdbcEvents().stream().noneMatch(event ->
+                    event.sql() != null && event.sql().contains("FROM pg_catalog.pg_class res")),
+                    "no parallel or fallback table reader may run while setup is pending");
+            release.countDown();
+            LoadResult result = loading.get(10, TimeUnit.SECONDS);
+            assertEquals(serial.dump(), result.dump());
+            assertEquals(serial.launcherSequence(), result.launcherSequence());
+            assertTrue(catalog.getJdbcEvents().stream()
+                    .filter(event -> event.sql() != null
+                            && event.sql().contains("FROM pg_catalog.pg_class res"))
+                    .allMatch(event -> event.connectionIdentity() == 2),
+                    "fallback must read tables only on the original primary connection");
+            assertEquals(catalog.getConnectionCount(), catalog.getConnectionCloseCount());
+        } finally {
+            release.countDown();
+            owner.shutdownNow();
+            assertTrue(owner.awaitTermination(10, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void cancellationDuringSnapshotImportsClosesEveryWorkerWithoutFallback() throws Exception {
+        ScriptedPgCatalog catalog = fixture();
+        var entered = new CountDownLatch(PARALLEL_WORKERS);
+        var release = new CountDownLatch(1);
+        var ownerExited = new CountDownLatch(1);
+        var failure = new AtomicReference<Throwable>();
+        catalog.onSnapshotImport(identity -> {
+            entered.countDown();
+            release.await();
+        });
+        Thread owner = new Thread(() -> {
+            try {
+                load(catalog, PARALLEL_WORKERS);
+            } catch (Throwable ex) {
+                failure.set(ex);
+            } finally {
+                ownerExited.countDown();
+            }
+        }, "parallel-catalog-import-test");
+        owner.setDaemon(true);
+        owner.start();
+        try {
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            owner.interrupt();
+            assertTrue(ownerExited.await(5, TimeUnit.SECONDS));
+            assertInstanceOf(InterruptedException.class, failure.get());
+            assertTrue(catalog.getJdbcEvents().stream().noneMatch(event ->
+                    event.sql() != null && event.sql().contains("FROM pg_catalog.pg_class res")));
+            assertEquals(catalog.getConnectionCount(), catalog.getConnectionCloseCount());
+        } finally {
+            release.countDown();
+            owner.interrupt();
+            owner.join(10_000);
+            assertFalse(owner.isAlive());
+        }
+    }
 
     @Test
     void parallelLoadIsByteIdenticalToSerialLoadAcrossRepeatedRuns() throws Exception {
@@ -138,10 +356,11 @@ class PgParallelCatalogReadersTest {
                 "CLOSE_REQUESTED:CATALOG_LANE:1",
                 "CLOSE_REQUESTED:CATALOG_LANE:2",
                 "CLOSE_REQUESTED:CATALOG_LANE:3",
-                "CLOSE_REQUESTED:PRIMARY:0"),
+                "CLOSE_REQUESTED:PRIMARY:0").stream().sorted().toList(),
                 events.stream()
                         .map(event -> event.lifecycle() + ":"
                                 + event.role() + ":" + event.lane())
+                        .sorted()
                         .toList());
         assertTrue(events.stream().allMatch(
                 event -> event.side()
@@ -712,6 +931,74 @@ class PgParallelCatalogReadersTest {
     private static boolean isCacheQuery(String sql) {
         return sql.startsWith(COLD_CACHE_QUERY_PREFIX)
                 || sql.startsWith(WARM_CACHE_QUERY_PREFIX);
+    }
+
+    /** Lane snapshot imports whose setup script has already been executed. */
+    private static long completedSnapshotImports(ScriptedPgCatalog catalog) {
+        return catalog.getJdbcEvents().stream()
+                .filter(event -> event.kind() == ScriptedPgCatalog.JdbcEventKind.SCRIPT)
+                .filter(event -> event.sql() != null
+                        && event.sql().contains("SET TRANSACTION SNAPSHOT"))
+                .count();
+    }
+
+    /** Every query a lane ran on its own connection after importing the snapshot. */
+    private static List<String> catalogReaderQueries(ScriptedPgCatalog catalog) {
+        return catalog.getJdbcEvents().stream()
+                .filter(event -> event.kind() == ScriptedPgCatalog.JdbcEventKind.QUERY
+                        && event.snapshotImported())
+                .map(ScriptedPgCatalog.JdbcEvent::sql)
+                .toList();
+    }
+
+    private static void awaitSnapshotImports(ScriptedPgCatalog catalog, int expected)
+            throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (completedSnapshotImports(catalog) < expected) {
+            assertTrue(System.nanoTime() < deadline,
+                    "released lane snapshot import did not finish: " + expected);
+            Thread.sleep(1);
+        }
+    }
+
+    /**
+     * Fails as soon as a lane starts reading the catalog. The released imports
+     * are already recorded, so a reader can only appear inside the window when
+     * the setup barrier waits for fewer lanes than it opened.
+     */
+    private static void assertNoCatalogReaderQueries(ScriptedPgCatalog catalog, String message)
+            throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(500);
+        do {
+            List<String> reads = catalogReaderQueries(catalog);
+            assertTrue(reads.isEmpty(), () -> message + ", but a lane already ran: " + reads);
+            Thread.sleep(5);
+        } while (System.nanoTime() < deadline);
+    }
+
+    /**
+     * The lanes read the catalog only after the last one imported the snapshot,
+     * as the recorded order of the whole load shows.
+     */
+    private static void assertCatalogReadersStartAfterLastSnapshotImport(
+            ScriptedPgCatalog catalog) {
+        List<ScriptedPgCatalog.JdbcEvent> events = catalog.getJdbcEvents();
+        int lastImport = -1;
+        int firstRead = -1;
+        for (int i = 0; i < events.size(); i++) {
+            ScriptedPgCatalog.JdbcEvent event = events.get(i);
+            if (event.kind() == ScriptedPgCatalog.JdbcEventKind.SCRIPT && event.sql() != null
+                    && event.sql().contains("SET TRANSACTION SNAPSHOT")) {
+                lastImport = i;
+            } else if (firstRead < 0 && event.kind() == ScriptedPgCatalog.JdbcEventKind.QUERY
+                    && event.snapshotImported()) {
+                firstRead = i;
+            }
+        }
+        assertEquals(PARALLEL_WORKERS, completedSnapshotImports(catalog));
+        assertTrue(firstRead > lastImport,
+                "catalog readers must be dispatched after the last lane import: "
+                        + firstRead + " after " + lastImport);
     }
 
     private static void assertSnapshotImportedBeforeLaneCacheQueries(

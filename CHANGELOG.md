@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 ### Changed
 
 - PostgreSQL table catalog reads use a stable row order, allowing the persistent row cache to reuse an unchanged database snapshot without repeating the table hash query. A changed snapshot still validates the catalog before reusing cached rows.
+- PostgreSQL parallel catalog readers open and prepare their worker connections concurrently on the existing reader pool. Catalog reads wait for every worker to import the shared snapshot; setup failures retain sequential fallback, and connections returned after cancellation are closed.
 
 ## [15.6.1-neo1] - 2026-12-08
 

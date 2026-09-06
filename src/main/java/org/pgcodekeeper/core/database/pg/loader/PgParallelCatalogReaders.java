@@ -97,6 +97,9 @@ final class PgParallelCatalogReaders {
 
     private final List<List<IAnalysisLauncher>> canonicalBuffers = new ArrayList<>();
     private final List<JdbcCatalogLane> lanes = new ArrayList<>();
+    // Guarded by lanes: a cancelled owner must reject connections that finish
+    // opening after closeLanes has already released the published resources.
+    private boolean lanesClosed;
 
     // stage-2 steps are created together with the stage-1 steps so their
     // launcher buffers land in the canonical slot order
@@ -142,11 +145,11 @@ final class PgParallelCatalogReaders {
                             buildStage1Units(userMappingsAllowed);
                     List<CatalogUnit> stage2 = buildStage2Units();
 
-                    if (openLanes(snapshotId)) {
+                    executor = Executors.newFixedThreadPool(
+                            laneCount, new DaemonThreadFactory());
+                    if (openLanes(snapshotId, executor)) {
                         PhaseTimer.end("parallel_catalog_setup", setupStart,
                                 "lanes=" + lanes.size());
-                        executor = Executors.newFixedThreadPool(
-                                lanes.size(), new DaemonThreadFactory());
 
                         long stage1Start = PhaseTimer.start();
                         runStage(executor, stage1);
@@ -240,26 +243,25 @@ final class PgParallelCatalogReaders {
      *
      * @return {@code true} when every lane is ready
      */
-    private boolean openLanes(String snapshotId) throws InterruptedException, IOException {
+    private boolean openLanes(String snapshotId, ExecutorService executor)
+            throws InterruptedException, IOException, XmlReaderException {
         String setupScript = "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY; "
                 + "SET TRANSACTION SNAPSHOT " + Utils.quoteString(snapshotId) + "; "
                 + "SET search_path TO pg_catalog; "
                 + "SET timezone = " + Utils.quoteString(loader.getTimezone());
         try {
+            Connection probeConnection = lanes.get(0).getConnection();
             while (lanes.size() < laneCount) {
-                Connection workerConnection = loader.getConnector().getConnection();
-                lanes.add(new JdbcCatalogLane(workerConnection,
-                        loader.createSiblingParserTaskQueue()));
-                loader.publishWorkerConnectionOpened(
-                        workerConnection, lanes.size());
-                loader.registerWorkerConnection(workerConnection);
-                workerConnection.setAutoCommit(false);
+                lanes.add(null);
             }
-            for (JdbcCatalogLane lane : lanes) {
-                try (Statement setupStatement = lane.getConnection().createStatement()) {
-                    loader.getRunner().run(setupStatement, setupScript);
-                }
+            List<Future<Void>> setups = new ArrayList<>(laneCount);
+            for (int i = 0; i < laneCount; i++) {
+                int laneIndex = i;
+                setups.add(executor.submit(() -> prepareLane(laneIndex,
+                        laneIndex == 0 ? probeConnection : null, setupScript)));
             }
+            joinLanes(setups);
+            IMonitor.checkCancelled(loader.getMonitor());
             return true;
         } catch (SQLException | IOException ex) {
             LOG.debug("Parallel catalog readers disabled: worker connection setup failed", ex);
@@ -270,6 +272,41 @@ final class PgParallelCatalogReaders {
             }
             return false;
         }
+    }
+
+    private Void prepareLane(int laneIndex, Connection probeConnection, String setupScript)
+            throws IOException, SQLException, InterruptedException {
+        Connection workerConnection = probeConnection;
+        if (workerConnection == null) {
+            workerConnection = loader.getConnector().getConnection();
+            boolean owned = false;
+            try {
+                synchronized (lanes) {
+                    if (lanesClosed) {
+                        return null;
+                    }
+                    lanes.set(laneIndex, new JdbcCatalogLane(workerConnection,
+                            loader.createSiblingParserTaskQueue()));
+                    owned = true;
+                    // The open event stays in the same critical section as
+                    // the lanesClosed check and the store above: closeLanes
+                    // either sees the whole lane and releases its connection
+                    // and parser queue, or the lane is rejected and closed by
+                    // the caller, and no open event follows a close event.
+                    loader.publishWorkerConnectionOpened(workerConnection, laneIndex + 1);
+                }
+                loader.registerWorkerConnection(workerConnection);
+                workerConnection.setAutoCommit(false);
+            } finally {
+                if (!owned) {
+                    workerConnection.close();
+                }
+            }
+        }
+        try (Statement setupStatement = workerConnection.createStatement()) {
+            loader.getRunner().run(setupStatement, setupScript);
+        }
+        return null;
     }
 
     /**
@@ -283,8 +320,17 @@ final class PgParallelCatalogReaders {
 
     private Throwable closeLanes(Throwable failure) {
         Throwable result = failure;
-        for (int i = 0; i < lanes.size(); i++) {
-            JdbcCatalogLane lane = lanes.get(i);
+        List<JdbcCatalogLane> owned;
+        synchronized (lanes) {
+            lanesClosed = true;
+            owned = new ArrayList<>(lanes);
+            lanes.clear();
+        }
+        for (int i = 0; i < owned.size(); i++) {
+            JdbcCatalogLane lane = owned.get(i);
+            if (lane == null) {
+                continue;
+            }
             try {
                 AntlrTaskManager.close(lane.getAntlrTasks());
             } catch (RuntimeException | Error ex) {
@@ -303,7 +349,6 @@ final class PgParallelCatalogReaders {
                 result = addFailure(result, ex);
             }
         }
-        lanes.clear();
         return result;
     }
 

@@ -43,6 +43,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.IntConsumer;
 
 import org.pgcodekeeper.core.database.pg.jdbc.PgCatalogCacheNamespace;
 import org.pgcodekeeper.core.database.pg.jdbc.PgFakeCatalogArrays;
@@ -74,6 +75,31 @@ final class ScriptedPgCatalog implements IJdbcConnector {
     private volatile String cancelColdCacheFragment;
     private volatile Runnable cancelColdCacheAction;
     private final AtomicBoolean coldCacheCancellationArmed = new AtomicBoolean();
+    private ConnectionOpeningAction connectionOpening = identity -> { };
+    private SnapshotImportAction snapshotImport = identity -> { };
+    private IntConsumer connectionClosed = identity -> { };
+
+    @FunctionalInterface
+    interface ConnectionOpeningAction {
+        void run(int identity) throws IOException;
+    }
+
+    @FunctionalInterface
+    interface SnapshotImportAction {
+        void run(int identity) throws SQLException, InterruptedException;
+    }
+
+    void onConnectionOpening(ConnectionOpeningAction action) {
+        connectionOpening = action;
+    }
+
+    void onSnapshotImport(SnapshotImportAction action) {
+        snapshotImport = action;
+    }
+
+    void onConnectionClosed(IntConsumer action) {
+        connectionClosed = action;
+    }
 
     ScriptedPgCatalog() {
         this("fixture-password");
@@ -156,6 +182,7 @@ final class ScriptedPgCatalog implements IJdbcConnector {
         if (identity > maxConnections) {
             throw new IOException("Scripted connection limit reached");
         }
+        connectionOpening.run(identity);
         var handler = new ConnectionHandler(identity);
         Connection connection = proxy(Connection.class, handler);
         handler.connection = connection;
@@ -449,6 +476,7 @@ final class ScriptedPgCatalog implements IJdbcConnector {
                 case "close" -> {
                     if (closed.compareAndSet(false, true)) {
                         connectionCloseCount.incrementAndGet();
+                        connectionClosed.accept(identity);
                     }
                     yield null;
                 }
@@ -485,6 +513,9 @@ final class ScriptedPgCatalog implements IJdbcConnector {
                         throw new SQLException(
                                 "Cannot export a snapshot from the scripted "
                                         + "identity subtransaction");
+                    }
+                    if (script != null && script.contains("SET TRANSACTION SNAPSHOT")) {
+                        snapshotImport.run(owner.identity);
                     }
                     executedScripts.add(script);
                     jdbcEvents.add(new JdbcEvent(owner.identity, JdbcEventKind.SCRIPT, script,
