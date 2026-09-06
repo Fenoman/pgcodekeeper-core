@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- PostgreSQL table catalog reads use a stable row order, allowing the persistent row cache to reuse an unchanged database snapshot without repeating the table hash query. A changed snapshot still validates the catalog before reusing cached rows.
+
 ## [15.6.1-neo1] - 2026-12-08
 
 ### Added

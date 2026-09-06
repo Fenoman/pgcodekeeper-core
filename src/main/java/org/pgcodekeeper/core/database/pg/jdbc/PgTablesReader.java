@@ -626,6 +626,8 @@ public final class PgTablesReader extends PgAbstractSearchPathJdbcReader {
                         .join("LEFT JOIN pg_partition pl ON (res.oid = pl.parrelid AND pl.parlevel = 0)")
                         .where("ps.tablename IS NULL");
             }
+        } else {
+            builder.orderBy("res.oid");
         }
     }
 
