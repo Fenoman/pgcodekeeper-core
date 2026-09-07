@@ -23,6 +23,11 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -260,6 +265,82 @@ class PgCatalogRowValueCodecTest {
         var bytesField = input.getClass().getDeclaredField("bytes");
         bytesField.setAccessible(true);
         assertEquals(0, ((byte[]) bytesField.get(input)).length);
+    }
+
+    @Test
+    void reusableInputDecodesShortStringsWithoutCopyingTheirBytes() throws Exception {
+        Object[] values = {"", "plain", "Русский текст \uD840\uDC00\u0000", "x".repeat(64 * 1024)};
+        byte[] payload = PgCatalogRowValueCodec.serialize(values, TEST_PAYLOAD_LIMIT);
+        byte[] padded = new byte[payload.length + 7];
+        System.arraycopy(payload, 0, padded, 3, payload.length);
+        var input = spy(new PgCatalogRowValueCodec.ReusableArrayDataInput());
+
+        Object[] decoded = PgCatalogRowValueCodec.deserialize(padded, 3, payload.length, values.length, input);
+
+        assertDeepValuesEqual(values, decoded);
+        verify(input, never()).readFully(any(byte[].class), anyInt(), anyInt());
+        Arrays.fill(padded, (byte) 0);
+        assertDeepValuesEqual(values, decoded);
+        assertEquals(0, input.remaining());
+    }
+
+    @Test
+    void reusableStringDecodingPreservesReplacementAndBounds() throws Exception {
+        byte[][] encoded = {{}, {(byte) 0xC0, (byte) 0xAF}, {(byte) 0xF0, (byte) 0x9F},
+                "Привет \uD840\uDC00".getBytes(StandardCharsets.UTF_8)};
+        var reusable = new PgCatalogRowValueCodec.ReusableArrayDataInput();
+        for (byte[] bytes : encoded) {
+            var output = new ByteArrayOutputStream();
+            try (var data = new DataOutputStream(output)) {
+                data.writeInt(bytes.length);
+                data.write(bytes);
+            }
+            byte[] payload = output.toByteArray();
+            reusable.reset(payload, 0, payload.length);
+            assertEquals(new String(bytes, StandardCharsets.UTF_8), PgCatalogRowValueCodec.readString(reusable));
+            assertEquals(0, reusable.remaining());
+            reusable.reset(payload, 0, payload.length - 1);
+            if (bytes.length == 0) {
+                assertThrows(java.io.EOFException.class, () -> PgCatalogRowValueCodec.readString(reusable));
+            } else {
+                assertThrows(IllegalArgumentException.class, () -> PgCatalogRowValueCodec.readString(reusable));
+            }
+        }
+        for (int length : new int[] {-1, Integer.MAX_VALUE}) {
+            byte[] payload = java.nio.ByteBuffer.allocate(4).putInt(length).array();
+            reusable.reset(payload, 0, payload.length);
+            assertThrows(IllegalArgumentException.class, () -> PgCatalogRowValueCodec.readString(reusable));
+        }
+    }
+
+    @Test
+    void reusableStringsKeepTheGenericCancellationCheckpoints() throws Exception {
+        for (int length : new int[] {0, 1, 64 * 1024, 64 * 1024 + 1, 4 * 64 * 1024}) {
+            String value = "x".repeat(length);
+            byte[] payload = PgCatalogRowValueCodec.serialize(new Object[] {value}, TEST_PAYLOAD_LIMIT);
+            for (int cancelAfter = 1; cancelAfter <= 10; cancelAfter++) {
+                var genericMonitor = new CancelAfterChecksMonitor(cancelAfter);
+                var arrayMonitor = new CancelAfterChecksMonitor(cancelAfter);
+                var array = new PgCatalogRowValueCodec.ReusableArrayDataInput();
+                array.reset(payload, 0, payload.length);
+                boolean cancelled = false;
+                try (var generic = new DataInputStream(new ByteArrayInputStream(payload))) {
+                    try {
+                        PgCatalogRowValueCodec.readValues(generic, 1, payload.length, genericMonitor);
+                    } catch (InterruptedException ex) {
+                        cancelled = true;
+                    }
+                }
+                if (cancelled) {
+                    assertThrows(InterruptedException.class,
+                            () -> PgCatalogRowValueCodec.readValues(array, 1, payload.length, arrayMonitor));
+                } else {
+                    assertArrayEquals(new Object[] {value},
+                            PgCatalogRowValueCodec.readValues(array, 1, payload.length, arrayMonitor));
+                }
+                assertEquals(genericMonitor.checks, arrayMonitor.checks);
+            }
+        }
     }
 
     @Test

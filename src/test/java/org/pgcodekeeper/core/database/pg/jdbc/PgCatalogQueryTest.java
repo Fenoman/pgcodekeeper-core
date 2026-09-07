@@ -17,6 +17,7 @@ package org.pgcodekeeper.core.database.pg.jdbc;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -52,6 +53,24 @@ import org.pgcodekeeper.core.database.pg.schema.PgSchema;
 import org.pgcodekeeper.core.settings.ISettings;
 
 class PgCatalogQueryTest {
+
+    @Test
+    void indexAndTriggerOrderingIsLimitedToPostgresRowCaching() {
+        for (boolean greenplum : new boolean[] {false, true}) {
+            var loader = queryLoader("11, 22", greenplum, true,
+                    greenplum ? PgSupportedVersion.GP_VERSION_7 : PgSupportedVersion.VERSION_16);
+            var readers = List.of(new PgIndicesReader(loader), new PgTriggersReader(loader));
+            for (var reader : readers) {
+                when(loader.getSettings().isPgCatalogCacheRows()).thenReturn(false);
+                String uncached = reader.makeQuery().build();
+                assertFalse(uncached.endsWith("\nORDER BY res.oid"), uncached);
+
+                when(loader.getSettings().isPgCatalogCacheRows()).thenReturn(true);
+                String cached = reader.makeQuery().build();
+                assertEquals(greenplum ? uncached : uncached + "\nORDER BY res.oid", cached);
+            }
+        }
+    }
 
     /**
      * The query body of the view fixture below, without the terminating
@@ -644,6 +663,49 @@ class PgCatalogQueryTest {
                 () -> assertEquals(0, countOccurrences(sql, "columns.col_acl"), sql),
                 () -> assertTrue(sql.contains("columns.col_names"), sql),
                 () -> assertTrue(sql.contains("res.relkind IN ('f','r','p')"), sql));
+    }
+
+    @Test
+    void tableCatalogRowsAreOrderedByOidOnPostgresOnly() {
+        String postgres = new PgTablesReader(queryLoader("11, 22")).makeQuery().build();
+        String greenplum = new PgTablesReader(queryLoader("11, 22", true, false,
+                PgSupportedVersion.GP_VERSION_7)).makeQuery().build();
+
+        assertAll(
+                () -> assertTrue(postgres.endsWith("\nORDER BY res.oid"), postgres),
+                () -> assertEquals(0, countOccurrences(greenplum, "ORDER BY res.oid"), greenplum));
+    }
+
+    @Test
+    void columnOptionAggregatesCollapseToNullOnPostgresOnly() {
+        String postgres = new PgTablesReader(queryLoader("11, 22")).makeQuery().build();
+        String greenplum = new PgTablesReader(queryLoader("11, 22", true, false,
+                PgSupportedVersion.GP_VERSION_7)).makeQuery().build();
+
+        String attoptions = "NULLIF(ARRAY(SELECT o FROM pg_catalog.unnest(a.attoptions)"
+                + " WITH ORDINALITY AS u(o, n) WHERE NOT pg_catalog.starts_with(o, 'pg_attver=')"
+                + " ORDER BY n), '{}')";
+        String pgOptions = "pg_catalog.array_agg(pg_catalog.array_to_string("
+                + attoptions + ", ',') ORDER BY a.attnum)";
+        String options = "pg_catalog.array_agg(pg_catalog.array_to_string("
+                + "a.attoptions, ',') ORDER BY a.attnum)";
+        String foptions = "pg_catalog.array_agg(pg_catalog.array_to_string("
+                + "a.attfdwoptions, ',') ORDER BY a.attnum)";
+
+        assertAll(
+                () -> assertTrue(postgres.contains(
+                        "CASE WHEN pg_catalog.count(" + attoptions + ") > 0 THEN "
+                                + pgOptions + " END AS col_options"), postgres),
+                () -> assertTrue(postgres.contains(
+                        "CASE WHEN pg_catalog.count(a.attfdwoptions) > 0 THEN "
+                                + foptions + " END AS col_foptions"), postgres),
+                () -> assertEquals(2, countOccurrences(postgres, "CASE WHEN pg_catalog.count"),
+                        postgres),
+                () -> assertTrue(greenplum.contains(options + " AS col_options"), greenplum),
+                () -> assertEquals(0, countOccurrences(greenplum, "pg_attver"), greenplum),
+                () -> assertTrue(greenplum.contains(foptions + " AS col_foptions"), greenplum),
+                () -> assertEquals(0, countOccurrences(greenplum, "CASE WHEN pg_catalog.count"),
+                        greenplum));
     }
 
     @Test

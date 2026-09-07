@@ -120,6 +120,9 @@ public final class PgIndicesReader extends PgAbstractSearchPathJdbcReader {
         if (PgSupportedVersion.VERSION_15.isLE(loader.getVersion())) {
             builder.column("ind.indnullsnotdistinct");
         }
+        if (!loader.isGreenplumDb() && loader.getSettings().isPgCatalogCacheRows()) {
+            builder.orderBy("res.oid");
+        }
     }
 
     private void addExtensionSchemasCte(QueryBuilder builder) {

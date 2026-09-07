@@ -266,6 +266,9 @@ public final class PgTriggersReader extends PgAbstractSearchPathJdbcReader {
                     .column("res.tgenabled")
                     .join("LEFT JOIN pg_catalog.pg_trigger u ON u.oid = res.tgparentid");
         }
+        if (!loader.isGreenplumDb() && loader.getSettings().isPgCatalogCacheRows()) {
+            builder.orderBy("res.oid");
+        }
     }
 
     private void addExtensionSchemasCte(QueryBuilder builder) {

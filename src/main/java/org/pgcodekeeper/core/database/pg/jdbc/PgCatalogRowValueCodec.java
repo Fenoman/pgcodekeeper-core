@@ -354,10 +354,19 @@ final class PgCatalogRowValueCodec {
             IMonitor monitor) throws IOException, InterruptedException {
         int length = readBoundedLength(input, "string");
         IMonitor.checkCancelled(monitor);
-        byte[] bytes = new byte[length];
-        readFully(input, bytes, monitor);
-        String value = new String(bytes,
-                java.nio.charset.StandardCharsets.UTF_8);
+        String value;
+        if (input instanceof ReusableArrayDataInput arrayInput
+                && length <= COPY_CHUNK_BYTES) {
+            // Keep the copy path's cancellation checkpoints and large-value chunks.
+            if (length != 0) {
+                IMonitor.checkCancelled(monitor);
+            }
+            value = arrayInput.readString(length);
+        } else {
+            byte[] bytes = new byte[length];
+            readFully(input, bytes, monitor);
+            value = new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+        }
         IMonitor.checkCancelled(monitor);
         return value;
     }
@@ -877,6 +886,14 @@ final class PgCatalogRowValueCodec {
             if (count < 0 || count > remaining()) {
                 throw new EOFException("Catalog row payload is truncated");
             }
+        }
+
+        private String readString(int length) throws EOFException {
+            require(length);
+            int offset = position;
+            position += length;
+            return new String(bytes, offset, length,
+                    java.nio.charset.StandardCharsets.UTF_8);
         }
 
         @Override

@@ -32,6 +32,7 @@ import java.util.Collections;
 import java.util.HexFormat;
 import java.util.List;
 
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.pgcodekeeper.core.database.pg.jdbc.PgCatalogCacheNamespace;
@@ -39,6 +40,7 @@ import org.pgcodekeeper.core.database.pg.jdbc.PgCatalogRowCache;
 import org.pgcodekeeper.core.database.pg.jdbc.PgJdbcConnector;
 import org.pgcodekeeper.core.utils.testcontainer.TestContainerType;
 
+@ResourceLock(AbstractPgGpJdbcLoaderTest.SHARED_PG_TEST_DATABASE)
 class PgCatalogRowHashProtocolJdbcTest {
 
     private static final int HASHES_PER_CHUNK = 4096;

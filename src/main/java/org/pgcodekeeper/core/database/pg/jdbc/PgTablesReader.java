@@ -259,8 +259,8 @@ public final class PgTablesReader extends PgAbstractSearchPathJdbcReader {
         Boolean[] colIsLocal = PgJdbcUtils.getColArray(res, "col_local");
         Long[] colCollation = PgJdbcUtils.getColArray(res, "col_collation");
         String[] colAcl = includePrivileges ? PgJdbcUtils.getColArray(res, "col_acl") : null;
-        String[] colOptions = PgJdbcUtils.getColArray(res, "col_options");
-        String[] colFOptions = PgJdbcUtils.getColArray(res, "col_foptions");
+        String[] colOptions = PgJdbcUtils.getColArray(res, "col_options", true);
+        String[] colFOptions = PgJdbcUtils.getColArray(res, "col_foptions", true);
         String[] colStorages = PgJdbcUtils.getColArray(res, "col_storages");
 
         String[] colGenerated = null;
@@ -293,14 +293,14 @@ public final class PgTablesReader extends PgAbstractSearchPathJdbcReader {
 
             columnType.addTypeDepcy(column);
 
-            if (colOptions[i] != null) {
+            if (colOptions != null && colOptions[i] != null) {
                 PgParserAbstract.fillOptionParams(colOptions[i].split(","), (k, v) -> {
                     if (!PG_ATTVER.equals(k)) {
                         column.addOption(k, v);
                     }
                 }, false, false, false);
             }
-            if (colFOptions[i] != null) {
+            if (colFOptions != null && colFOptions[i] != null) {
                 PgParserAbstract.fillOptionParams(colFOptions[i].split(","), column::addForeignOption, false, true, false);
             }
             if (loader.isGreenplumDb() && colEncOptions[i] != null && !column.isInherit()) {
@@ -655,8 +655,8 @@ public final class PgTablesReader extends PgAbstractSearchPathJdbcReader {
         subQueryBuilder
                 .column("a.attrelid")
                 .column("pg_catalog.array_agg(a.attname ORDER BY a.attnum) AS col_names")
-                .column("pg_catalog.array_agg(pg_catalog.array_to_string(a.attoptions, ',') ORDER BY a.attnum) AS col_options")
-                .column("pg_catalog.array_agg(pg_catalog.array_to_string(a.attfdwoptions, ',') ORDER BY a.attnum) AS col_foptions")
+                .column(aggregateColumnOptions("a.attoptions") + " AS col_options")
+                .column(aggregateColumnOptions("a.attfdwoptions") + " AS col_foptions")
                 .column("pg_catalog.array_agg(a.attstorage ORDER BY a.attnum) AS col_storages")
                 .column("pg_catalog.array_agg(a.atthasdef ORDER BY a.attnum) AS col_has_default")
                 .column("pg_catalog.array_agg(pg_catalog.pg_get_expr(attrdef.adbin, attrdef.adrelid) ORDER BY a.attnum) AS col_defaults")
@@ -725,6 +725,33 @@ public final class PgTablesReader extends PgAbstractSearchPathJdbcReader {
         }
         builder.column("columns.col_collation");
         builder.join(columns);
+    }
+
+    private String aggregateColumnOptions(String column) {
+        if (loader.isGreenplumDb()) {
+            return "pg_catalog.array_agg(pg_catalog.array_to_string(" + column
+                    + ", ',') ORDER BY a.attnum)";
+        }
+        String options = "a.attoptions".equals(column) ? withoutAttver(column) : column;
+        String array = "pg_catalog.array_agg(pg_catalog.array_to_string(" + options
+                + ", ',') ORDER BY a.attnum)";
+        // Omit wholly absent options, but keep null positions in populated arrays.
+        return "CASE WHEN pg_catalog.count(" + options + ") > 0 THEN " + array + " END";
+    }
+
+    /**
+     * The options of a column without the server's {@code pg_attver} entry, or
+     * {@code NULL} when nothing else is left.
+     * <p>
+     * The server stores {@code pg_attver} in the {@code attoptions} of every
+     * column (seen on PostgreSQL 16.16 and 18.7). It is not a column option:
+     * read as one it shows every column as changed, and counted as one it never
+     * lets the options of a column be left out of the payload.
+     */
+    private static String withoutAttver(String column) {
+        return "NULLIF(ARRAY(SELECT o FROM pg_catalog.unnest(" + column
+                + ") WITH ORDINALITY AS u(o, n) WHERE NOT pg_catalog.starts_with(o, '"
+                + PG_ATTVER + "=') ORDER BY n), '{}')";
     }
 
     private void addParentsPart(QueryBuilder builder) {
