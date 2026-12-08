@@ -30,13 +30,15 @@ import org.pgcodekeeper.core.model.difftree.TreeElement;
 import org.pgcodekeeper.core.settings.CoreSettings;
 import org.pgcodekeeper.core.settings.ISettings;
 import org.pgcodekeeper.core.utils.FileUtils;
-import org.pgcodekeeper.core.utils.UnixPrintWriter;
 import org.pgcodekeeper.core.utils.Utils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.BufferedWriter;
 import java.io.IOException;
-import java.io.PrintWriter;
+import java.io.OutputStream;
+import java.io.OutputStreamWriter;
+import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.NotDirectoryException;
@@ -436,12 +438,33 @@ public abstract class AbstractModelExporter implements IModelExporter {
         sb.append(dump);
     }
 
+    /**
+     * Writes a SQL file: the statements and one line feed.
+     * <p>
+     * A plain {@link Writer} rather than a {@link java.io.PrintWriter}: a print
+     * writer keeps a failed write or close to itself, and a full disk would
+     * leave a truncated file that the export reports as written.
+     *
+     * @param sql  statements to write
+     * @param path SQL file to create
+     * @throws IOException if the file cannot be created, written or closed
+     */
     protected void dumpSQL(CharSequence sql, Path path) throws IOException {
         Files.createDirectories(path.getParent());
-        try (PrintWriter outFile = new UnixPrintWriter(Files.newOutputStream(path,
-                StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE), sqlEncoding)) {
-            outFile.println(sql);
+        try (Writer outFile = new BufferedWriter(new OutputStreamWriter(openSqlFile(path), sqlEncoding))) {
+            outFile.append(sql).append('\n');
         }
+    }
+
+    /**
+     * Opens the stream a SQL file is written to. The file must not exist yet.
+     *
+     * @param path SQL file to create
+     * @return stream that writes the new file
+     * @throws IOException if the file exists or cannot be created
+     */
+    protected OutputStream openSqlFile(Path path) throws IOException {
+        return Files.newOutputStream(path, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
     }
 
     public String getDumpSql(IStatement statement) {

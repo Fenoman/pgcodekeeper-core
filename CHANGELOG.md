@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Fixed
 
+- A project export or a project update now fails when a SQL file cannot be written. A full disk, a quota or a network file system failing on close left a truncated file that the export reported as written, and a partial update then dropped its snapshot instead of rolling back. The written bytes are unchanged.
 - Fixed tests that failed when the suite ran as root, and a test of the comparison coordinator that failed intermittently on a loaded machine.
 
 ## [15.6.1-neo1] - 2026-12-08
