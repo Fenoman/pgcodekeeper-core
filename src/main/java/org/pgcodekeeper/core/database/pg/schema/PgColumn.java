@@ -847,7 +847,7 @@ public class PgColumn extends PgAbstractStatement
      * <p>
      * PostgreSQL 16.16 and 18.7 keep {@code pg_attver=<n>} in the options of
      * columns, and take {@code SET (pg_attver=...)} and
-     * {@code RESET (pg_attver)} without changing it (measured on 18.7). The
+     * {@code RESET (pg_attver)} without changing it (measured on both). The
      * catalog read drops it, so a project file that states it, written by an
      * earlier version from such a server, would differ from the database
      * forever, and every migration would carry a statement the server ignores.

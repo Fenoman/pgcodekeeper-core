@@ -11,7 +11,11 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Changed
 
+- The PostgreSQL 16 and 18 test containers run 16.16 and 18.7, the releases that store `pg_attver` in column options, and the column options test first checks that the server really wrote the entry. The 16 container ran 16.4, which does not write it, and the 18 container followed a floating tag, so the catalog filter for `pg_attver` was exercised by chance or not at all.
+
 ### Fixed
+
+- Fixed tests that failed when the suite ran as root, and a test of the comparison coordinator that failed intermittently on a loaded machine.
 
 ## [15.6.1-neo1] - 2026-12-08
 

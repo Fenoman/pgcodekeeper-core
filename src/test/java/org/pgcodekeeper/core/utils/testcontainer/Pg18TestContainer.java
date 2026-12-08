@@ -28,7 +28,7 @@ public class Pg18TestContainer extends PgAbstractTestContainer {
 
     @Override
     public GenericContainer<?> getTestContainer() {
-        return new PostgreSQLContainer("postgres:18-alpine")
+        return new PostgreSQLContainer("postgres:18.7-alpine")
                 .withUsername(TEST_USER)
                 .withPassword(TEST_PASSWORD);
     }

@@ -20,11 +20,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.attribute.PosixFilePermission;
-import java.nio.file.attribute.PosixFilePermissions;
-import java.util.Set;
 import java.util.stream.Stream;
 
 /**
@@ -183,19 +181,19 @@ class PartialExportBackupTest {
         PartialExportBackup backup = new PartialExportBackup(liveDir, backupDir);
         Path relative = liveDir.relativize(file);
 
-        Set<PosixFilePermission> original = Files.getPosixFilePermissions(file);
-        try {
-            // deny read access on the live file itself so Files.copy(live, saved)
-            // fails while the file on disk stays completely untouched otherwise
-            Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("-w-------"));
+        // the copy fails because its target is already taken: Files.copy does
+        // not overwrite an existing entry, whoever runs it, while a denied read
+        // fails only for a user that permissions apply to and not for root.
+        // The stale bytes also make a wrongly marked path visible: restore()
+        // would move them over the live file.
+        Path saved = backupDir.resolve(relative);
+        Files.createDirectories(saved.getParent());
+        Files.writeString(saved, "STALE SNAPSHOT THAT MUST NEVER BE RESTORED");
 
-            Assertions.assertThrows(IOException.class, () -> backup.beforeTouch(relative),
-                    "a failed snapshot of an existing file must propagate as a real failure, "
-                            + "not be swallowed - the caller (deleteStatementIfExists) must never "
-                            + "reach its own delete once this throws");
-        } finally {
-            Files.setPosixFilePermissions(file, original);
-        }
+        Assertions.assertThrows(FileAlreadyExistsException.class, () -> backup.beforeTouch(relative),
+                "a failed snapshot of an existing file must propagate as a real failure, "
+                        + "not be swallowed - the caller (deleteStatementIfExists) must never "
+                        + "reach its own delete once this throws");
 
         // deleteStatementIfExists() calls beforeTouch() before its own
         // Files.deleteIfExists() - so a beforeTouch() failure means the export
@@ -298,20 +296,20 @@ class PartialExportBackupTest {
         Files.writeString(blocked, "NEW t1");
         Files.writeString(reachable, "NEW v1");
 
-        Set<PosixFilePermission> writable = Files.getPosixFilePermissions(blocked.getParent());
-        try {
-            Files.setPosixFilePermissions(blocked.getParent(), PosixFilePermissions.fromString("r-xr-xr-x"));
+        // the blocked path now holds a directory that is not empty, and a file
+        // cannot be moved over it, whoever moves it, while a read-only parent
+        // stops only a user that permissions apply to and not root
+        Files.delete(blocked);
+        Files.createDirectories(blocked);
+        Files.writeString(blocked.resolve("occupant"), "keeps the directory non-empty");
 
-            Assertions.assertThrows(IOException.class, backup::restore,
-                    "a rollback that could not undo everything must still report that it failed");
-        } finally {
-            Files.setPosixFilePermissions(blocked.getParent(), writable);
-        }
+        Assertions.assertThrows(IOException.class, backup::restore,
+                "a rollback that could not undo everything must still report that it failed");
 
         Assertions.assertEquals("ORIGINAL v1", Files.readString(reachable),
                 "a path the rollback could still reach must be put back even though an earlier one "
                         + "could not be - one unreachable file is not a reason to leave the rest rewritten");
-        Assertions.assertEquals("NEW t1", Files.readString(blocked),
+        Assertions.assertTrue(Files.isDirectory(blocked),
                 "fixture sanity check: the blocked path really was the one that could not be undone");
         Assertions.assertEquals("ORIGINAL t1", Files.readString(backupDir.resolve(liveDir.relativize(blocked))),
                 "the bytes the rollback could not put back are now only in the snapshot - it must "

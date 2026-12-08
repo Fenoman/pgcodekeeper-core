@@ -1925,10 +1925,31 @@ class ComparisonLoaderCoordinatorTest {
         pair.newPlan.loadRelease = releaseNew;
         pair.oldPlan.loadFailure = primary;
         pair.newPlan.loadFailure = induced;
+        var cancelled = latch();
+        var cancelledBy = new AtomicReference<Thread>();
         var binding = new CoordinatorBinding("extension", events);
+        binding.cancelAction = () -> {
+            cancelledBy.compareAndSet(null, Thread.currentThread());
+            cancelled.countDown();
+        };
         binding.sideFailedAction = (side, failure) -> {
             if (side == ComparisonSide.OLD) {
                 releaseNew.countDown();
+                // Hold the publication until NEW has recorded its failure.
+                //
+                // Why. Without the hold the coordinator cancels NEW once this
+                // callback returns. A NEW worker woken by the release but not yet
+                // running would see that interrupt first and leave through the
+                // latch's own InterruptedException instead of the configured one.
+                //
+                // What it waits for. Classified as induced, the failure of NEW goes
+                // straight to cancelling the extensions, so NEW calls cancel. Once
+                // NEW has failed, the coordinator may interrupt this wait in turn.
+                try {
+                    cancelled.await(WAIT_SECONDS, TimeUnit.SECONDS);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
             }
         };
         installExtension(pair, extensionKey("extension", binding, events));
@@ -1938,6 +1959,8 @@ class ComparisonLoaderCoordinatorTest {
         Throwable failure = call.awaitFailure();
 
         assertSame(primary, failure);
+        assertTrue(pair.newPlan.workerThreads.contains(cancelledBy.get()),
+                "NEW must record its failure and cancel the extensions while sideFailed runs");
         assertSame(induced, pair.newPlan.loadThrown.get());
         assertEquals(0, failure.getSuppressed().length,
                 "peer interruption caused by sideFailed publication is induced");

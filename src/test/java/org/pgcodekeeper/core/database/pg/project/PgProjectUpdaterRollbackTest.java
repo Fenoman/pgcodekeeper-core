@@ -16,6 +16,7 @@
 package org.pgcodekeeper.core.database.pg.project;
 
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.io.TempDir;
 import org.pgcodekeeper.core.Consts;
@@ -28,6 +29,8 @@ import org.pgcodekeeper.core.settings.CoreSettings;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AccessDeniedException;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;
@@ -86,10 +89,17 @@ class PgProjectUpdaterRollbackTest {
      * produces. {@code t4}, {@code fun3()} and {@code v1} are all
      * {@code ExportTableOrder} rank 0 (none is an index/trigger/rule/
      * constraint/policy/statistics), so the tie-break is alphabetical by bare
-     * name: "fun3" &lt; "t4" &lt; "v1". Locking only {@code v1}'s directory
+     * name: "fun3" &lt; "t4" &lt; "v1". Blocking only {@code v1}'s directory
      * therefore deterministically lets {@code fun3.sql} and {@code t4.sql} be
      * written first - one created, one rewritten - before {@code v1.sql}'s
      * write fails and aborts the batch.
+     * <p>
+     * WHY the directory is blocked by a dangling symbolic link rather than by
+     * taking write access away: root writes into a read-only directory, and
+     * the suite also runs as root. Deleting {@code v1.sql} through the link
+     * finds nothing to delete, while creating the directory before the write
+     * fails for any user, because the name is taken by something that is not
+     * a directory.
      */
     @org.junit.jupiter.api.Test
     void testFailedPartialUpdateRestoresProjectByteForByte(@TempDir Path projectDir) throws Exception {
@@ -107,41 +117,35 @@ class PgProjectUpdaterRollbackTest {
 
         Path createdFile = projectDir.resolve("SCHEMA/public/FUNCTION/fun3.sql");
         Path poisonFile = projectDir.resolve("SCHEMA/public/VIEW/v1.sql");
-        Path lockedDir = poisonFile.getParent();
+        Path blockedDir = poisonFile.getParent();
         Assertions.assertFalse(Files.exists(createdFile), "fixture sanity check: fun3.sql must not exist yet");
-        Assertions.assertFalse(Files.exists(lockedDir), "fixture sanity check: the VIEW directory must not exist yet");
-        // created here, before the run, purely so there is something to lock
-        // permissions on below - which also means PartialExportBackup sees it
-        // as pre-existing and correctly leaves it alone on rollback; the
-        // "a directory the export itself creates gets pruned" property is
-        // covered by PartialExportBackupTest instead, where it can be isolated
-        // from needing a lockable target
-        Files.createDirectories(lockedDir);
+        Assertions.assertFalse(Files.exists(blockedDir), "fixture sanity check: the VIEW directory must not exist yet");
+        // created here, before the run, so the write of v1.sql has something
+        // to fail on - PartialExportBackup does not see the link as a
+        // directory, so a rollback leaves it alone; the "a directory the
+        // export itself creates gets pruned" property is covered by
+        // PartialExportBackupTest instead
+        Path linkTarget = projectDir.resolve("missing-view-dir");
+        Files.createSymbolicLink(blockedDir, linkTarget);
 
         TreeSnapshot before = snapshot(projectDir);
-        Set<PosixFilePermission> writable = Files.getPosixFilePermissions(lockedDir);
-        try {
-            // deletion (over changeList, unconditional for all three) needs no
-            // write access here - none of the three files existed in this
-            // directory before - so it is the later write of v1.sql alone
-            // that this blocks; see the ordering note in the javadoc above
-            Files.setPosixFilePermissions(lockedDir, PosixFilePermissions.fromString("r-xr-xr-x"));
-
-            var updater = new PgProjectUpdater(dbTarget, dbSource, list, Consts.UTF_8, projectDir, false, settings);
-            IOException thrown = Assertions.assertThrows(IOException.class, updater::updatePartial,
-                    "the injected permission failure must surface as a real IOException, not be swallowed");
-            Assertions.assertNotNull(thrown.getCause(), "the original write failure must be chained, not replaced");
-        } finally {
-            Files.setPosixFilePermissions(lockedDir, writable);
-        }
+        // deletion (over changeList, unconditional for all three) finds
+        // nothing behind the link, so it is the later write of v1.sql alone
+        // that this blocks; see the ordering note in the javadoc above
+        var updater = new PgProjectUpdater(dbTarget, dbSource, list, Consts.UTF_8, projectDir, false, settings);
+        IOException thrown = Assertions.assertThrows(IOException.class, updater::updatePartial,
+                "the injected write failure must surface as a real IOException, not be swallowed");
+        assertFailedOn(blockedDir, thrown);
 
         Assertions.assertFalse(Files.exists(createdFile),
                 "fun3.sql was actually created - its write ran before v1.sql's - but rollback must remove "
                         + "it anyway, because the batch as a whole failed");
         Assertions.assertFalse(Files.exists(poisonFile), "v1.sql's write never succeeded in the first place");
-        Assertions.assertTrue(Files.isDirectory(lockedDir),
-                "the VIEW directory was created by this test, before updatePartial() ran, purely to have "
-                        + "something to lock - it must survive, since it is not this export's to remove");
+        Assertions.assertTrue(Files.isSymbolicLink(blockedDir),
+                "the link in place of the VIEW directory was created by this test, before updatePartial() "
+                        + "ran - it must survive, since it is not this export's to remove");
+        Assertions.assertEquals(linkTarget, Files.readSymbolicLink(blockedDir),
+                "the link in place of the VIEW directory must keep its target");
 
         TreeSnapshot after = snapshot(projectDir);
         assertTreesByteIdentical(before, after);
@@ -173,7 +177,8 @@ class PgProjectUpdaterRollbackTest {
      * first loop over {@code changeList}, before the first write of the
      * second loop, so {@code t4}'s override file is already gone by the time
      * either write is attempted - and {@code fun1}'s write fails whichever of
-     * the two goes first, because its directory is the locked one. Either
+     * the two goes first, because its directory is blocked by a dangling
+     * symbolic link, as in the test above. Either
      * order therefore owes {@code t4}'s original bytes back.
      */
     @org.junit.jupiter.api.Test
@@ -196,7 +201,9 @@ class PgProjectUpdaterRollbackTest {
         Path poisonFile = overridesRoot.resolve("SCHEMA/public/FUNCTION/fun1.sql");
         Path blockedDir = poisonFile.getParent();
         Files.createDirectories(survivor.getParent());
-        Files.createDirectories(blockedDir);
+        Files.createDirectories(blockedDir.getParent());
+        Path linkTarget = projectDir.resolve("missing-function-dir");
+        Files.createSymbolicLink(blockedDir, linkTarget);
         // an override file left by an earlier run: the export deletes it
         // before rewriting it, which makes it the file the rollback owes back
         byte[] survivorBytes = "-- owner and privileges for t4, from an earlier run\n"
@@ -204,16 +211,10 @@ class PgProjectUpdaterRollbackTest {
         Files.write(survivor, survivorBytes);
 
         TreeSnapshot before = snapshot(projectDir);
-        Set<PosixFilePermission> writable = PosixFilePermissions.fromString("rwxr-xr-x");
-        try {
-            Files.setPosixFilePermissions(blockedDir, PosixFilePermissions.fromString("r-xr-xr-x"));
-
-            var updater = new PgProjectUpdater(dbTarget, dbSource, list, Consts.UTF_8, projectDir, true, settings);
-            Assertions.assertThrows(IOException.class, updater::updatePartial,
-                    "the injected permission failure must surface as a real IOException");
-        } finally {
-            Files.setPosixFilePermissions(blockedDir, writable);
-        }
+        var updater = new PgProjectUpdater(dbTarget, dbSource, list, Consts.UTF_8, projectDir, true, settings);
+        IOException thrown = Assertions.assertThrows(IOException.class, updater::updatePartial,
+                "the injected write failure must surface as a real IOException");
+        assertFailedOn(blockedDir, thrown);
 
         Assertions.assertTrue(Files.exists(survivor),
                 "t4's override file is deleted before any write is attempted, so a batch that then "
@@ -223,6 +224,11 @@ class PgProjectUpdaterRollbackTest {
                         + "ones the failed export would have left there");
         Assertions.assertFalse(Files.exists(poisonFile),
                 "fun1's override file must not exist - its own write is the one that failed");
+        Assertions.assertTrue(Files.isSymbolicLink(blockedDir),
+                "the link in place of the FUNCTION directory was created by this test, before "
+                        + "updatePartial() ran - it must survive, since it is not this export's to remove");
+        Assertions.assertEquals(linkTarget, Files.readSymbolicLink(blockedDir),
+                "the link in place of the FUNCTION directory must keep its target");
 
         TreeSnapshot after = snapshot(projectDir);
         assertTreesByteIdentical(before, after);
@@ -266,6 +272,7 @@ class PgProjectUpdaterRollbackTest {
         Set<PosixFilePermission> writable = Files.getPosixFilePermissions(lockedDir);
         try {
             Files.setPosixFilePermissions(lockedDir, PosixFilePermissions.fromString("r-xr-xr-x"));
+            assumeWritesAreDenied(lockedDir);
 
             var updater = new PgProjectUpdater(dbTarget, dbSource, list, Consts.UTF_8, projectDir, false, settings);
             thrown = Assertions.assertThrows(IOException.class, updater::updatePartial,
@@ -283,6 +290,42 @@ class PgProjectUpdaterRollbackTest {
         Assertions.assertTrue(thrown.getMessage().contains(kept.toString()),
                 "the failure must name the kept snapshot, or the operator - a CI job, most of the time "
                         + "- has no way of finding what was rescued; message was: " + thrown.getMessage());
+    }
+
+    /**
+     * Checks that the update failed on creating {@code blockedDir}: the
+     * dangling link in its place is the only failure the test injects, and a
+     * failure anywhere else would leave the order of writes this test relies
+     * on unproven.
+     */
+    private static void assertFailedOn(Path blockedDir, IOException thrown) {
+        for (Throwable cause = thrown; cause != null; cause = cause.getCause()) {
+            if (cause instanceof FileAlreadyExistsException taken
+                    && blockedDir.toString().equals(taken.getFile())) {
+                return;
+            }
+        }
+        Assertions.fail("the update must fail on creating " + blockedDir + ", not elsewhere", thrown);
+    }
+
+    /**
+     * Skips the test when the directory just made read-only still takes a new
+     * file, which happens for root and on a file system that ignores
+     * permissions. The test needs the copy into the snapshot to succeed and
+     * the delete and the restore to fail, and only permissions give that
+     * combination, so where they do not apply there is nothing to test. The
+     * probe asks the file system rather than checking the user name, because
+     * the user name says nothing about the file system.
+     */
+    private static void assumeWritesAreDenied(Path dir) throws IOException {
+        Path probe;
+        try {
+            probe = Files.createTempFile(dir, "probe", null);
+        } catch (AccessDeniedException expected) {
+            return;
+        }
+        Files.delete(probe);
+        Assumptions.abort("permissions are not enforced here (root or a file system that ignores them): " + dir);
     }
 
     /**

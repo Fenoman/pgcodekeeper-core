@@ -25,6 +25,7 @@ import static org.mockito.Mockito.when;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.util.Map;
 
 import org.junit.jupiter.api.io.TempDir;
@@ -73,6 +74,7 @@ class PgTableColumnOptionsJdbcTest {
                             first_col integer, configured text OPTIONS (remote_name 'value'), last_col integer)
                             SERVER pgck_column_options_server;
                         """);
+                assertServerWritesAttver(connection);
                 assertCatalogArrays(connection);
 
                 PgDatabase plain = load(url, false);
@@ -107,6 +109,29 @@ class PgTableColumnOptionsJdbcTest {
                 statement.execute("DROP SCHEMA pgck_column_options CASCADE");
                 statement.execute("DROP FOREIGN DATA WRAPPER IF EXISTS pgck_column_options_fdw CASCADE");
             }
+        }
+    }
+
+    /**
+     * Checks that the server wrote {@code pg_attver} into the options of a new
+     * column. The catalog query drops that entry, and the assertions on the
+     * column options below only show it does when the entry is there to drop:
+     * on a server that does not write it they pass without exercising the
+     * filter at all.
+     */
+    private static void assertServerWritesAttver(Connection connection) throws SQLException {
+        String version = connection.getMetaData().getDatabaseProductVersion();
+        try (var statement = connection.createStatement();
+                ResultSet result = statement.executeQuery("""
+                        SELECT pg_catalog.array_to_string(a.attoptions, ',')
+                        FROM pg_catalog.pg_attribute a
+                        WHERE a.attrelid = 'pgck_column_options.plain'::pg_catalog.regclass
+                            AND a.attname = 'id'""")) {
+            assertTrue(result.next());
+            String raw = result.getString(1);
+            assertTrue(raw != null && raw.startsWith("pg_attver="),
+                    "PostgreSQL " + version + " must store pg_attver in the options of a new column, "
+                            + "or this test does not exercise the filter at all. attoptions: " + raw);
         }
     }
 

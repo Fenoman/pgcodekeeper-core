@@ -744,10 +744,11 @@ public final class PgTablesReader extends PgAbstractSearchPathJdbcReader {
      * {@code NULL} when nothing else is left.
      * <p>
      * The server stores {@code pg_attver} in the {@code attoptions} of columns
-     * (seen on PostgreSQL 16.16 and 18.7, and on 18.7 every column of a new
-     * table gets it). It is not a column option: read as one it shows the
-     * column as changed, and counted as one it never lets the options of the
-     * column be left out of the payload.
+     * (PostgreSQL 16.16 and 18.7 give it to every column of a new table and to
+     * a column added later, and rewrite it when a column changes type). It is
+     * not a column option: read as one it shows the column as changed, and
+     * counted as one it never lets the options of the column be left out of
+     * the payload.
      */
     private static String withoutAttver(String column) {
         return "NULLIF(ARRAY(SELECT o FROM pg_catalog.unnest(" + column

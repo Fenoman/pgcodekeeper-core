@@ -28,7 +28,7 @@ final class Pg16TestContainer extends PgAbstractTestContainer {
 
     @Override
     public GenericContainer<?> getTestContainer() {
-        return new PostgreSQLContainer("postgres:16.4-alpine3.20")
+        return new PostgreSQLContainer("postgres:16.16-alpine")
                 .withUsername(TEST_USER)
                 .withPassword(TEST_PASSWORD);
     }
