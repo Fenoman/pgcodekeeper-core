@@ -396,6 +396,31 @@ public abstract class PgAbstractRegularTable extends PgAbstractTable implements 
                 && Objects.equals(method, table.method);
     }
 
+    /**
+     * Hands over the properties of a regular table as well, when the target is
+     * one: persistence, tablespace, row level security and its forcing, a
+     * partition key of its own and access method. An {@code ATTACH} or
+     * {@code DETACH} turns a table into the other kind without touching any of
+     * them, and a property left behind would be written back against a
+     * database that has it.
+     * <p>
+     * The Greenplum distribution stays behind: the catalog read leaves it out
+     * of a partition, so an attached table that kept it would differ from the
+     * database.
+     */
+    @Override
+    public void moveInto(PgAbstractTable target) {
+        super.moveInto(target);
+        if (target instanceof PgAbstractRegularTable regular) {
+            regular.setLogged(isLogged);
+            regular.setTablespace(tablespace);
+            regular.setRowSecurity(isRowSecurity);
+            regular.setForceSecurity(isForceSecurity);
+            regular.setPartitionBy(partitionBy);
+            regular.setMethod(method);
+        }
+    }
+
     @Override
     protected PgAbstractTable getCopy() {
         PgAbstractRegularTable copy = (PgAbstractRegularTable) super.getCopy();

@@ -246,6 +246,75 @@ class PgAlterTablePartitionTest {
     }
 
     /**
+     * The properties of the table itself survive both statements: row level
+     * security and its forcing, and a partition key of its own. Lost on the
+     * way, they are what the comparison writes back against a database that
+     * has them - a {@code DISABLE ROW LEVEL SECURITY} among them.
+     */
+    @Test
+    void aTableKeepsItsRowSecurityAndItsPartitionKeyAcrossAttachAndDetach() throws Exception {
+        String security = """
+
+
+                ALTER TABLE public.child ENABLE ROW LEVEL SECURITY;
+
+                ALTER TABLE public.child FORCE ROW LEVEL SECURITY;""";
+
+        PgDatabase byAlter = load(PARENT + """
+
+
+                CREATE TABLE public.child (
+                \tid integer
+                )
+                PARTITION BY RANGE (id);""" + security + """
+
+
+                ALTER TABLE public.parent ATTACH PARTITION public.child FOR VALUES FROM (1) TO (10);""");
+        PgDatabase declared = load(PARENT + """
+
+
+                CREATE TABLE public.child PARTITION OF public.parent
+                FOR VALUES FROM (1) TO (10)
+                PARTITION BY RANGE (id);""" + security);
+        assertEquals("", pipeline(declared, byAlter).trim(),
+                "an attached table must keep what the declarative partition states");
+        assertEquals("", pipeline(byAlter, declared).trim(),
+                "and the same the other way round");
+
+        PgDatabase detached = load(declarative() + security + """
+
+
+                ALTER TABLE public.parent DETACH PARTITION public.child;""");
+        assertEquals("", pipeline(load(PARENT + """
+
+
+                CREATE TABLE public.child (
+                \tid integer
+                );""" + security), detached).trim(),
+                "a detached partition must keep its row level security");
+    }
+
+    /**
+     * A Greenplum distribution stays with the standalone table. The catalog
+     * read leaves it out of a partition, so an attached table that kept it
+     * would ask for a redistribution on every comparison.
+     */
+    @Test
+    void anAttachedTableLeavesItsDistributionBehind() throws Exception {
+        PgDatabase byAlter = load(PARENT + """
+
+
+                CREATE TABLE public.child (
+                \tid integer
+                )
+                DISTRIBUTED BY (id);
+
+                ALTER TABLE public.parent ATTACH PARTITION public.child FOR VALUES FROM (1) TO (10);""");
+        assertEquals("", pipeline(load(declarative()), byAlter).trim(),
+                "an attached table must not keep what the catalog read leaves out of a partition");
+    }
+
+    /**
      * {@code CONCURRENTLY} and {@code FINALIZE} say how the database should
      * carry the detach out, while the file states the shape the table ends up
      * in - the reading {@code CASCADE} and {@code NOWAIT} already get.
