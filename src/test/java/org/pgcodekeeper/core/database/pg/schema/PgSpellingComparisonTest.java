@@ -167,6 +167,38 @@ class PgSpellingComparisonTest {
                 "CREATE TABLE public.t (id integer) WITH (fillfactor=80);");
     }
 
+    /**
+     * The server keeps {@code pg_attver} in the options of columns and
+     * ignores a {@code SET} or {@code RESET} of it, and the catalog read never
+     * shows it. A project file that states it, written by a version that still
+     * read it, has to compare equal to the database it came from.
+     */
+    @Test
+    void aColumnComparesEqualWithoutTheServersAttver() throws Exception {
+        String stated = TABLE + """
+                ALTER TABLE ONLY public.t
+                    ALTER COLUMN id SET (pg_attver='1452107734048', n_distinct=100);
+                ALTER TABLE ONLY public.t
+                    ALTER COLUMN c SET (pg_attver='1452107734048');
+                """;
+        String read = TABLE + """
+                ALTER TABLE ONLY public.t
+                    ALTER COLUMN id SET (n_distinct=100);
+                """;
+        assertSameColumn("id", stated, read);
+        assertSameColumn("c", stated, read);
+    }
+
+    /** And a column option that really differs is really a difference. */
+    @Test
+    void aColumnOfAnotherOptionValueComparesUnequal() throws Exception {
+        PgColumn a = column(load(TABLE
+                + "ALTER TABLE ONLY public.t ALTER COLUMN id SET (pg_attver='1', n_distinct=100);"), "id");
+        PgColumn b = column(load(TABLE
+                + "ALTER TABLE ONLY public.t ALTER COLUMN id SET (pg_attver='1', n_distinct=200);"), "id");
+        assertTrue(!a.compare(b), "COLUMN id must still compare unequal");
+    }
+
     private static void assertSameObject(DbObjType type, String name, String left, String right)
             throws Exception {
         IStatement a = find(load(left), type, name);
@@ -183,6 +215,24 @@ class PgSpellingComparisonTest {
         IStatement a = find(load(left), type, name);
         IStatement b = find(load(right), type, name);
         assertTrue(!a.compare(b), () -> type + " " + name + " must still compare unequal");
+    }
+
+    private static void assertSameColumn(String name, String left, String right) throws Exception {
+        PgColumn a = column(load(left), name);
+        PgColumn b = column(load(right), name);
+        assertTrue(a.compare(b), () -> "COLUMN " + name
+                + " must compare equal to the same column without pg_attver");
+        assertEquals(a.hashIgnoringChildren(), b.hashIgnoringChildren(), () -> "COLUMN " + name
+                + " must hash the same, or every incremental build sees a change");
+    }
+
+    private static PgColumn column(IDatabase db, String name) {
+        PgAbstractTable table = (PgAbstractTable) find(db, DbObjType.TABLE, "t");
+        PgColumn column = table.getColumn(name);
+        if (column == null) {
+            throw new AssertionError("no COLUMN " + name + " in table t");
+        }
+        return column;
     }
 
     private static IStatement find(IDatabase db, DbObjType type, String name) {

@@ -62,6 +62,7 @@ public class PgColumn extends PgAbstractStatement
 
     /** The {@code storage_option} that names no storage of its own, see {@link #normalizeStorage}. */
     private static final String DEFAULT_STORAGE = "DEFAULT";
+    private static final String PG_ATTVER = "pg_attver";
 
 
     private final Map<String, String> options = new LinkedHashMap<>(0);
@@ -841,8 +842,22 @@ public class PgColumn extends PgAbstractStatement
         return Collections.unmodifiableMap(options);
     }
 
+    /**
+     * Adds a column option, except the server's own {@code pg_attver}.
+     * <p>
+     * PostgreSQL 16.16 and 18.7 keep {@code pg_attver=<n>} in the options of
+     * columns, and take {@code SET (pg_attver=...)} and
+     * {@code RESET (pg_attver)} without changing it (measured on 18.7). The
+     * catalog read drops it, so a project file that states it, written by an
+     * earlier version from such a server, would differ from the database
+     * forever, and every migration would carry a statement the server ignores.
+     * Dropping it here as well leaves it on neither side.
+     */
     @Override
     public void addOption(String attribute, String value) {
+        if (PG_ATTVER.equals(attribute)) {
+            return;
+        }
         this.options.put(attribute, value);
         resetHash();
     }
