@@ -164,6 +164,7 @@ public final class PgAlterSequence extends PgParserAbstract {
 
         PgSequence sequence = schema.getSequence(seqName);
         if (sequence != null) {
+            noteDirectEdit(sequence);
             sequence.setLogged(isLogged);
             return;
         }

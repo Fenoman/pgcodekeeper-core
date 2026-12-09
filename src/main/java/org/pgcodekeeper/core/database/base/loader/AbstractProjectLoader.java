@@ -488,20 +488,60 @@ public abstract class AbstractProjectLoader<T extends IDatabase> extends Abstrac
                 .sorted()) {
             for (Path f : Utils.streamIterator(files)) {
                 IMonitor.checkCancelled(getMonitor());
-                try (var loader = createDumpLoader(f)) {
-                    if (inputFingerprintCaptureEnabled) {
-                        loader.captureInputFingerprint(
-                                f, this::recordInputFingerprint);
-                    }
-                    if (isOverrideMode) {
-                        loader.setOverridesMap(overrides);
-                    } else {
-                        loader.setWorkDirs(workDirs);
-                    }
-                    loader.loadWithoutAnalyze(db, antlrTasks);
-                }
+                loadInputFile(f, db);
             }
         }
+    }
+
+    /**
+     * Parses one project input file into the given model exactly as the
+     * project walk does: the file's fingerprint is captured when capture is
+     * enabled, and statements are either checked against the project layout
+     * or recorded as overrides.
+     *
+     * @param file project input file
+     * @param db model receiving the file's statements
+     */
+    protected void loadInputFile(Path file, T db)
+            throws IOException, InterruptedException {
+        try (var loader = createDumpLoader(file)) {
+            if (inputFingerprintCaptureEnabled) {
+                loader.captureInputFingerprint(
+                        file, this::recordInputFingerprint);
+            }
+            if (isOverrideMode) {
+                loader.setOverridesMap(overrides);
+            } else {
+                loader.setWorkDirs(workDirs);
+            }
+            loader.loadWithoutAnalyze(db, antlrTasks);
+        }
+    }
+
+    /**
+     * Parses selected project files into a draft model in the given order and
+     * returns the fingerprints of the bytes the parser consumed.
+     *
+     * @param db draft model receiving the statements
+     * @param files project input files, parsed in this order
+     * @return fingerprints sorted by path
+     * @throws IllegalStateException if one path was consumed twice
+     */
+    protected List<ProjectInputFingerprint> loadDraftFiles(T db,
+            List<Path> files) throws IOException, InterruptedException {
+        enableInputFingerprintCapture();
+        for (Path file : files) {
+            IMonitor.checkCancelled(getMonitor());
+            loadInputFile(file, db);
+        }
+        finishLoaders();
+        inputFingerprintCaptureComplete = inputFingerprintCaptureValid.get();
+        if (!inputFingerprintCaptureComplete) {
+            capturedInputFingerprints.clear();
+            throw new IllegalStateException(
+                    "A draft input file was consumed more than once");
+        }
+        return getCapturedInputFingerprints();
     }
 
     private void recordInputFingerprint(

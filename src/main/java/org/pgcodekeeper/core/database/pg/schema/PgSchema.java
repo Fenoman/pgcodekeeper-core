@@ -19,8 +19,10 @@
  *******************************************************************************/
 package org.pgcodekeeper.core.database.pg.schema;
 
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -347,6 +349,73 @@ public class PgSchema extends PgAbstractStatement implements ISchema {
         replacement.setParent(this);
         invalidateIndexLookupCache();
         resetHash();
+    }
+
+    /**
+     * Detaches one direct child from this schema.
+     * <p>
+     * The child is looked up under the key {@link #addChild(IStatement)} stores
+     * it with, and only that exact instance is removed, so a stale reference
+     * never evicts a different object of the same name.
+     *
+     * @param child the attached child to remove
+     * @throws IllegalArgumentException if this schema does not hold this child
+     */
+    public void removeChild(AbstractStatement child) {
+        Map<String, ? extends AbstractStatement> map = childMap(child.getStatementType());
+        String key = getNameInCorrectCase(child.getName());
+        if (map.get(key) != child) {
+            throw new IllegalArgumentException("Schema %s does not contain %s %s" //$NON-NLS-1$
+                    .formatted(getName(), child.getStatementType(), child.getName()));
+        }
+        map.remove(key);
+        if (map == tables || map == views) {
+            invalidateIndexLookupCache();
+        }
+        resetHash();
+    }
+
+    /**
+     * Rebuilds the iteration order of the children of one kind. Functions,
+     * procedures and aggregates share one map, so reordering any of them
+     * reorders all three. Lookups are unaffected.
+     *
+     * @param type  kind of the children to reorder
+     * @param order stable order to apply
+     */
+    public void reorderChildren(DbObjType type, Comparator<? super AbstractStatement> order) {
+        reorder(childMap(type), order);
+        resetHash();
+    }
+
+    private <T extends AbstractStatement> void reorder(Map<String, T> map,
+            Comparator<? super AbstractStatement> order) {
+        List<T> children = new ArrayList<>(map.values());
+        children.sort(order);
+        map.clear();
+        for (T child : children) {
+            map.put(getNameInCorrectCase(child.getName()), child);
+        }
+    }
+
+    private Map<String, ? extends AbstractStatement> childMap(DbObjType type) {
+        return switch (type) {
+            case DOMAIN -> domains;
+            case FTS_PARSER -> parsers;
+            case FTS_TEMPLATE -> templates;
+            case FTS_DICTIONARY -> dictionaries;
+            case FTS_CONFIGURATION -> configurations;
+            case OPERATOR -> operators;
+            case COLLATION -> collations;
+            case STATISTICS -> statistics;
+            case FUNCTION, PROCEDURE, AGGREGATE -> functions;
+            case SEQUENCE -> sequences;
+            case TYPE -> types;
+            case TABLE -> tables;
+            case VIEW -> views;
+            default -> throw new IllegalArgumentException(
+                    Messages.Statement_unsupported_child_type.formatted(type));
+        };
     }
 
     /**

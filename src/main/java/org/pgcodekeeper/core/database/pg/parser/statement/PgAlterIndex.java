@@ -100,6 +100,7 @@ public final class PgAlterIndex extends PgParserAbstract {
 
             PgIndex index = schema.getIndexByName(inhName.getText());
             if (index != null) {
+                noteDirectEdit(index);
                 doSafe((i, o) -> i.addInherit(inhSchemaName, inhTableName), index, null);
                 addDepSafe(index, ids, DbObjType.INDEX);
             } else if (ParserListenerMode.SINGLE != getParserMode()) {
@@ -143,6 +144,10 @@ public final class PgAlterIndex extends PgParserAbstract {
      * offers {@code PgIndexParamContainer.addParam} but nothing that takes a
      * parameter away, so reading half the pair would leave {@code RESET}
      * silently doing nothing.
+     * <p>
+     * The index is found without the location check, so an index of another
+     * file is marked as a cross-file edit. A name that resolves to nothing is
+     * marked too: the index may appear in any file later.
      *
      * @param ids    the index's own name
      * @param action the single action the statement carries
@@ -166,9 +171,12 @@ public final class PgAlterIndex extends PgParserAbstract {
             if (schema != null && ctx.if_exists() == null
                     && ParserListenerMode.SINGLE != getParserMode()) {
                 getSafe(PgSchema::getConstraintByName, schema, nameCtx);
+            } else if (schema == null || schema.getConstraintByName(nameCtx.getText()) == null) {
+                noteUnresolvedDirectEdit();
             }
             return;
         }
+        noteDirectEdit(index);
 
         if (params != null) {
             for (Storage_parameter_optionContext option : params.storage_parameter_option()) {

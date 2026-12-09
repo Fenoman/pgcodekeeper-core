@@ -18,6 +18,7 @@ package org.pgcodekeeper.core.database.pg.routine;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -98,6 +99,58 @@ public final class ReusableProjectRoutineBodySnapshot {
         }
         return new ReusableProjectRoutineBodySnapshot(
                 database, depth, entries, ambiguous);
+    }
+
+    /**
+     * Derives the snapshot of a model whose routines were partly replaced in
+     * place. Entries of removed routines leave the snapshot, and entries of
+     * snapshots captured on draft models join it once their routines moved
+     * into the model.
+     *
+     * @param database the model this snapshot was captured on
+     * @param removed identities of routines that left the model
+     * @param added snapshots of draft models whose routines joined it
+     * @return snapshot bound to the same model
+     * @throws IllegalArgumentException if the model or a depth differs, or an
+     *         added identity is still provided by a remaining routine
+     */
+    public ReusableProjectRoutineBodySnapshot withReplacedRoutines(
+            PgDatabase database, Set<RoutineIdentity> removed,
+            List<ReusableProjectRoutineBodySnapshot> added) {
+        Objects.requireNonNull(database, "database");
+        Objects.requireNonNull(removed, "removed");
+        Objects.requireNonNull(added, "added");
+        if (database != sourceDatabase) {
+            throw new IllegalArgumentException(
+                    "Routine snapshot belongs to another model");
+        }
+        var mergedEntries = new LinkedHashMap<>(entries);
+        mergedEntries.keySet().removeAll(removed);
+        var mergedAmbiguous = new HashSet<>(ambiguous);
+        mergedAmbiguous.removeAll(removed);
+        for (ReusableProjectRoutineBodySnapshot draft : added) {
+            if (draft.depth != depth) {
+                throw new IllegalArgumentException(
+                        "Routine snapshot depths differ: " + depth + ", " + draft.depth);
+            }
+            for (Entry entry : draft.entries.values()) {
+                RoutineIdentity identity = entry.identity();
+                if (mergedAmbiguous.contains(identity)
+                        || mergedEntries.putIfAbsent(identity, entry) != null) {
+                    throw new IllegalArgumentException(
+                            "Routine is already provided: " + identity);
+                }
+            }
+            for (RoutineIdentity identity : draft.ambiguous) {
+                if (mergedEntries.containsKey(identity)) {
+                    throw new IllegalArgumentException(
+                            "Routine is already provided: " + identity);
+                }
+                mergedAmbiguous.add(identity);
+            }
+        }
+        return new ReusableProjectRoutineBodySnapshot(
+                database, depth, mergedEntries, mergedAmbiguous);
     }
 
     /**

@@ -63,6 +63,34 @@ public abstract class PgParserAbstract extends ParserAbstract<PgDatabase> {
         super(db, settings);
     }
 
+    /**
+     * Marks an edit of an object that the statement found without
+     * {@link #getSafe}, so without the location check. An object of another
+     * project file is recorded on the database for later per-file patching.
+     *
+     * @param target the edited object
+     */
+    protected void noteDirectEdit(IStatement target) {
+        if (!isLocationChecked()) {
+            return;
+        }
+        String owner = getCanonicalFile(target);
+        if (!Utils.endsWithIgnoreCase(fileName, owner)) {
+            db.recordForeignEdit(fileName, owner);
+        }
+    }
+
+    /**
+     * Marks an edit that the statement skips because it does not find its
+     * object. A later definition of the object in any file changes what the
+     * statement does, so the database records the skip for per-file patching.
+     */
+    protected void noteUnresolvedDirectEdit() {
+        if (isLocationChecked()) {
+            db.recordUnresolvedDirectEdit(fileName);
+        }
+    }
+
     protected void fillSimpleColumns(ISimpleColumnContainer cont, List<Index_columnContext> cols,
                                      List<All_opContext> operators, CommonTokenStream stream) {
         // we need this variable for take correct context from List

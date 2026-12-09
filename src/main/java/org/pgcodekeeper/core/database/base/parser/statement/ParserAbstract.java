@@ -288,6 +288,22 @@ public abstract class ParserAbstract<S extends IDatabase> {
         }
     }
 
+    /**
+     * @return {@code true} when this parse checks that objects live in the
+     *         canonical files of the project layout
+     */
+    protected boolean isLocationChecked() {
+        return ParserListenerMode.REF != getParserMode() && fileName != null && workDirs != null;
+    }
+
+    /**
+     * @param statement a project object
+     * @return the canonical project-relative file of the object
+     */
+    protected String getCanonicalFile(IStatement statement) {
+        return workDirs.getRelativeFilePath(statement).toString();
+    }
+
     protected ObjectLocation getLocation(List<? extends ParserRuleContext> ids,
                                          DbObjType type, String action, boolean isDep, String signature,
                                          LocationType locationType) {

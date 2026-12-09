@@ -263,6 +263,8 @@ public final class PgGrantPrivilege extends PgParserAbstract {
                 // if type not found try domain
                 if (statement == null) {
                     statement = getSafe(PgSchema::getDomain, schema, idCtx);
+                } else {
+                    noteDirectEdit(statement);
                 }
                 yield statement;
             }

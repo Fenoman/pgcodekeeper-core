@@ -112,6 +112,7 @@ public final class PgCommentOn extends PgParserAbstract {
                     t.getAttr(name).setComment(comment);
                 } else {
                     addObjReference(tableIds, DbObjType.VIEW, null);
+                    noteDirectEdit(view);
                     view.addColumnComment(name, comment);
                 }
             } else {
@@ -119,6 +120,7 @@ public final class PgCommentOn extends PgParserAbstract {
                 if (table.getInherits().isEmpty()) {
                     column = getSafe(PgAbstractTable::getColumn, table, nameCtx);
                 } else {
+                    noteDirectEdit(table);
                     String colName = nameCtx.getText();
                     column = table.getColumn(colName);
                     if (column == null) {

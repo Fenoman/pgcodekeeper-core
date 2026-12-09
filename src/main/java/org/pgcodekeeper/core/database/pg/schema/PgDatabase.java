@@ -20,6 +20,7 @@
 package org.pgcodekeeper.core.database.pg.schema;
 
 import java.util.ArrayList;
+import java.nio.file.Path;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
@@ -47,6 +48,7 @@ import org.pgcodekeeper.core.database.pg.routine.RoutineIdentity;
 import org.pgcodekeeper.core.database.pg.utils.PgConsts;
 import org.pgcodekeeper.core.hasher.Hasher;
 import org.pgcodekeeper.core.localizations.Messages;
+import org.pgcodekeeper.core.utils.Utils;
 
 /**
  * PostgreSQL database implementation.
@@ -74,6 +76,9 @@ public class PgDatabase extends PgAbstractStatement implements IDatabase {
 
     private PgSchema defaultSchema;
     private Set<RoutineIdentity> projectRoutineBodyDuplicates;
+    private Set<String> directEditors;
+    private Set<String> directEditOwners;
+    private boolean unresolvedDirectEdit;
 
     /**
      * Creates a new PostgreSQL database.
@@ -422,6 +427,77 @@ public class PgDatabase extends PgAbstractStatement implements IDatabase {
             projectRoutineBodyDuplicates = new HashSet<>();
         }
         projectRoutineBodyDuplicates.add(Objects.requireNonNull(identity, "identity"));
+    }
+
+    /**
+     * Records a statement that edits an object found without the location
+     * check, when the object belongs to another project file. The sets are
+     * allocated only for projects that contain such an edit.
+     *
+     * @param editorFile file of the editing statement, as the parser names it
+     * @param ownerFile  canonical project-relative file of the edited object
+     */
+    public synchronized void recordForeignEdit(String editorFile, String ownerFile) {
+        if (directEditors == null) {
+            directEditors = new HashSet<>();
+            directEditOwners = new HashSet<>();
+        }
+        directEditors.add(Objects.requireNonNull(editorFile, "editorFile"));
+        directEditOwners.add(Objects.requireNonNull(ownerFile, "ownerFile"));
+    }
+
+    /**
+     * Records a statement that skips an edit because it does not find its
+     * object. Any project file may define that object later and so change
+     * what the statement does, which is why the mark ties every file.
+     *
+     * @param editorFile file of the editing statement, as the parser names it
+     */
+    public synchronized void recordUnresolvedDirectEdit(String editorFile) {
+        if (directEditors == null) {
+            directEditors = new HashSet<>();
+            directEditOwners = new HashSet<>();
+        }
+        directEditors.add(Objects.requireNonNull(editorFile, "editorFile"));
+        unresolvedDirectEdit = true;
+    }
+
+    /**
+     * @return {@code true} when some statement edits an object of another file
+     */
+    public synchronized boolean hasDirectEditMarks() {
+        return directEditors != null;
+    }
+
+    /**
+     * Tells whether a project file takes part in a cross-file edit, either as
+     * the file of the editing statement or as the file of the edited object.
+     * Paths compare the way the location check compares them: the editor by
+     * suffix, both ignoring case. After an unresolved edit every file takes
+     * part.
+     *
+     * @param relativePath project-relative file path
+     * @return {@code true} when the file edits or is edited by another file
+     */
+    public synchronized boolean isTouchedByDirectEdit(Path relativePath) {
+        if (directEditors == null) {
+            return false;
+        }
+        if (unresolvedDirectEdit) {
+            return true;
+        }
+        String path = relativePath.toString();
+        for (String editor : directEditors) {
+            if (Utils.endsWithIgnoreCase(editor, path)) {
+                return true;
+            }
+        }
+        for (String owner : directEditOwners) {
+            if (owner.equalsIgnoreCase(path)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
