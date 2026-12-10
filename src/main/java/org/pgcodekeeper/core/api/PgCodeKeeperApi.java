@@ -250,7 +250,9 @@ public final class PgCodeKeeperApi {
      * Generates a diff tree from a previously loaded comparison without loading
      * either side again.
      *
-     * @param loaded fully analyzed comparison models and final settings
+     * @param loaded comparison models loaded at either {@link ComparisonDepth} and the final
+     *               settings. The tree reads no dependencies, so a structural load gives the
+     *               same tree as a full one
      * @return the root element of the generated tree
      * @throws InterruptedException if tree generation is cancelled
      */
