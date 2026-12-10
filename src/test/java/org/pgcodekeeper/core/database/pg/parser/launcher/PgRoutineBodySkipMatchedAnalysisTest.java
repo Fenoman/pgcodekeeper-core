@@ -47,6 +47,7 @@ import org.pgcodekeeper.core.database.pg.schema.PgDatabase;
 import org.pgcodekeeper.core.database.pg.schema.PgFunction;
 import org.pgcodekeeper.core.database.pg.schema.PgSchema;
 import org.pgcodekeeper.core.database.pg.schema.PgSimpleTable;
+import org.pgcodekeeper.core.database.pg.schema.RoutineText;
 import org.pgcodekeeper.core.settings.CoreSettings;
 
 /**
@@ -478,7 +479,7 @@ class PgRoutineBodySkipMatchedAnalysisTest {
     private static OwnedRoutineBodySource exchangeCandidate(
             String raw, RoutineBodyRepresentation representation) {
         return OwnedRoutineBodySource.exchangeCandidate(
-                raw, "$body$" + raw + "$body$", PROFILE, representation);
+                raw, RoutineText.of("$body$" + raw + "$body$"), PROFILE, representation);
     }
 
     private static PgFuncProcAnalysisLauncher armedLauncher(PgFunction function,

@@ -215,7 +215,7 @@ class PreanalyzedProjectLoaderTest {
             var candidate = catalog.removeCandidate(
                     org.pgcodekeeper.core.database.pg.routine.RoutineIdentity.from(function));
             var body = candidate.shareTo(new DeferredRoutineBodySource(candidate.authorization()));
-            assertFalse(body.canonical().isBlank());
+            assertFalse(body.canonical().toString().isBlank());
             assertEquals(candidate.authorization().fingerprint(), body.measure());
             assertThrows(UnsupportedOperationException.class, body::raw,
                     "a structural snapshot must not retain raw text used only by full analysis");

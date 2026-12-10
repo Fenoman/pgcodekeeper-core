@@ -185,7 +185,7 @@ class PgProjectRoutineBodyCatalogTest {
         assertEquals(expectedRaw, shared.raw());
         assertTrue(function.hasBodyReference(shared.canonical()));
         assertSame(shared, deferred.take());
-        assertEquals(keepNewLines, shared.canonical().indexOf('\r') >= 0);
+        assertEquals(keepNewLines, shared.canonical().toString().indexOf('\r') >= 0);
     }
 
     private static PgAbstractFunction find(PgSchema schema, String bareName, DbObjType kind) {

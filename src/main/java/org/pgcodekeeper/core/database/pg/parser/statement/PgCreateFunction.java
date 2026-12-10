@@ -106,7 +106,7 @@ public final class PgCreateFunction extends PgParserAbstract {
 
     private void fillFunction(PgAbstractFunction function) {
         Pair<String, Token> textDefinition = null;
-        String canonicalDefinition = null;
+        RoutineText canonicalDefinition = null;
         Float cost = null;
         String language = null;
         for (Function_actions_commonContext action : ctx.function_actions_common()) {
@@ -154,13 +154,13 @@ public final class PgCreateFunction extends PgParserAbstract {
                     } else {
                         sb.append(PgDiffUtils.quoteStringDollar(symbol));
                     }
-                    canonicalDefinition = checkNewLines(sb.toString());
+                    canonicalDefinition = RoutineText.of(checkNewLines(sb.toString()));
                 } else {
                     textDefinition = unquoteQuotedString(funcDef.definition);
                     // quoteStringDollar already returns the complete canonical
                     // body; avoid copying it through another full-size builder.
-                    canonicalDefinition = checkNewLines(
-                            PgDiffUtils.quoteStringDollar(textDefinition.getFirst()));
+                    canonicalDefinition = RoutineText.of(checkNewLines(
+                            PgDiffUtils.quoteStringDollar(textDefinition.getFirst())));
                 }
 
                 function.setBody(canonicalDefinition);
@@ -187,7 +187,7 @@ public final class PgCreateFunction extends PgParserAbstract {
         if (body != null) {
             function.setInStatementBody(true);
             String definition = getFullCtxText(body);
-            String canonical = checkNewLines(definition);
+            RoutineText canonical = RoutineText.of(checkNewLines(definition));
             function.setBody(canonical);
             if (language == null) {
                 language = "sql";
@@ -283,7 +283,7 @@ public final class PgCreateFunction extends PgParserAbstract {
 
     private void analyzeFunctionDefinition(PgAbstractFunction function, String language,
                                            Pair<String, Token> definition,
-                                           String canonicalDefinition,
+                                           RoutineText canonicalDefinition,
                                            List<Pair<String, ObjectReference>> funcArgs) {
         String raw = definition.getFirst();
         Token start = definition.getSecond();
@@ -321,7 +321,7 @@ public final class PgCreateFunction extends PgParserAbstract {
     }
 
     private void analyzeFunctionBody(PgAbstractFunction function, String definition,
-                                     String canonicalDefinition, Token start,
+                                     RoutineText canonicalDefinition, Token start,
                                      List<Pair<String, ObjectReference>> funcArgs) {
         var source = OwnedRoutineBodySource.analysisOnly(definition, canonicalDefinition);
         // This reparse suppresses its diagnostics, but it is named after the same

@@ -39,6 +39,7 @@ import org.pgcodekeeper.core.database.pg.parser.launcher.PgFuncProcAnalysisLaunc
 import org.pgcodekeeper.core.database.pg.schema.PgDatabase;
 import org.pgcodekeeper.core.database.pg.schema.PgFunction;
 import org.pgcodekeeper.core.database.pg.schema.PgSchema;
+import org.pgcodekeeper.core.database.pg.schema.RoutineText;
 import org.pgcodekeeper.core.monitor.IMonitor;
 import org.pgcodekeeper.core.monitor.NullMonitor;
 
@@ -366,7 +367,7 @@ class ProjectRoutineBodyCatalogChannelTest {
         var database = new PgDatabase();
         var schema = new PgSchema("public");
         var function = new PgFunction("f");
-        String canonical = "$$SELECT 1$$";
+        RoutineText canonical = RoutineText.of("$$SELECT 1$$");
         function.setBody(canonical);
         database.addChild(schema);
         schema.addChild(function);

@@ -53,6 +53,7 @@ import org.pgcodekeeper.core.database.pg.schema.PgDatabase;
 import org.pgcodekeeper.core.database.pg.schema.PgFunction;
 import org.pgcodekeeper.core.database.pg.schema.PgSchema;
 import org.pgcodekeeper.core.database.pg.schema.PgSimpleTable;
+import org.pgcodekeeper.core.database.pg.schema.RoutineText;
 import org.pgcodekeeper.core.exception.MonitorCancelledRuntimeException;
 import org.pgcodekeeper.core.monitor.NullMonitor;
 import org.pgcodekeeper.core.utils.Pair;
@@ -756,7 +757,7 @@ class PgFuncProcAnalysisLauncherTest {
 
     private static DeferredRoutineBodySource unresolvedSource(String raw) {
         var candidate = OwnedRoutineBodySource.exchangeCandidate(
-                raw, "$body$" + raw + "$body$", RoutineBodyProfile.current(false),
+                raw, RoutineText.of("$body$" + raw + "$body$"), RoutineBodyProfile.current(false),
                 RoutineBodyRepresentation.SQL_TEXT);
         return new DeferredRoutineBodySource(candidate.requireAuthorization());
     }

@@ -28,13 +28,14 @@ import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.Test;
 import org.pgcodekeeper.core.database.base.parser.launcher.DeferredAnalysisStateException;
+import org.pgcodekeeper.core.database.pg.schema.RoutineText;
 
 class RoutineBodySourceTest {
 
     @Test
     void exactMatchSharesOnePayloadAcrossIndependentOneShotLeases() {
         String raw = new String("SELECT 'Привет 😀';");
-        String canonical = new String("$body$" + raw + "$body$");
+        RoutineText canonical = RoutineText.of("$body$" + raw + "$body$");
         var owned = exchangeCandidate(raw, canonical);
         var deferred = new DeferredRoutineBodySource(owned.requireAuthorization());
 
@@ -350,16 +351,19 @@ class RoutineBodySourceTest {
                 () -> assertThrows(NullPointerException.class,
                         () -> OwnedRoutineBodySource.analysisOnly(null, "canonical")),
                 () -> assertThrows(NullPointerException.class,
-                        () -> OwnedRoutineBodySource.analysisOnly("raw", null)),
+                        () -> OwnedRoutineBodySource.analysisOnly("raw", (String) null)),
+                () -> assertThrows(NullPointerException.class,
+                        () -> OwnedRoutineBodySource.analysisOnly("raw", (RoutineText) null)),
                 () -> assertThrows(NullPointerException.class,
                         () -> OwnedRoutineBodySource.exchangeCandidate(
-                                "raw", "canonical", null, RoutineBodyRepresentation.SQL_TEXT)),
+                                "raw", RoutineText.of("canonical"), null,
+                                RoutineBodyRepresentation.SQL_TEXT)),
                 () -> assertThrows(NullPointerException.class,
                         () -> OwnedRoutineBodySource.exchangeCandidate(
-                                "raw", "canonical", PROFILE, null)),
+                                "raw", RoutineText.of("canonical"), PROFILE, null)),
                 () -> assertThrows(IllegalArgumentException.class,
                         () -> OwnedRoutineBodySource.exchangeCandidate(
-                                "raw", "canonical", PROFILE,
+                                "raw", RoutineText.of("canonical"), PROFILE,
                                 RoutineBodyRepresentation.SQL_STATEMENT_BODY)),
                 () -> assertThrows(NullPointerException.class,
                         () -> new DeferredRoutineBodySource(null)));
@@ -377,6 +381,10 @@ class RoutineBodySourceTest {
     private static final RoutineBodyProfile PROFILE = RoutineBodyProfile.current(false);
 
     private static OwnedRoutineBodySource exchangeCandidate(String raw, String canonical) {
+        return exchangeCandidate(raw, RoutineText.of(canonical));
+    }
+
+    private static OwnedRoutineBodySource exchangeCandidate(String raw, RoutineText canonical) {
         return OwnedRoutineBodySource.exchangeCandidate(
                 raw, canonical, PROFILE, RoutineBodyRepresentation.SQL_TEXT);
     }

@@ -34,6 +34,7 @@ import org.pgcodekeeper.core.database.pg.schema.PgDatabase;
 import org.pgcodekeeper.core.database.pg.schema.PgFunction;
 import org.pgcodekeeper.core.database.pg.schema.PgProcedure;
 import org.pgcodekeeper.core.database.pg.schema.PgSchema;
+import org.pgcodekeeper.core.database.pg.schema.RoutineText;
 
 class ProjectRoutineBodyCatalogTest {
 
@@ -47,9 +48,9 @@ class ProjectRoutineBodyCatalogTest {
         PgFunction textFunction = routine(schema, new PgFunction("calc\"value"), "text");
         PgProcedure procedure = routine(schema, new PgProcedure("refresh"), "integer");
 
-        String integerCanonical = "$$SELECT 1$$";
-        String textCanonical = "$$BEGIN RETURN; END$$";
-        String procedureCanonical = "$$SELECT 2$$";
+        RoutineText integerCanonical = RoutineText.of("$$SELECT 1$$");
+        RoutineText textCanonical = RoutineText.of("$$BEGIN RETURN; END$$");
+        RoutineText procedureCanonical = RoutineText.of("$$SELECT 2$$");
         integerFunction.setBody(integerCanonical);
         textFunction.setBody(textCanonical);
         procedure.setBody(procedureCanonical);
@@ -83,7 +84,7 @@ class ProjectRoutineBodyCatalogTest {
         var db = database();
         PgFunction function = routine(db.getSchema("Mixed Schema"), new PgFunction("same_refs"));
         String raw = new String("SELECT 'Привет'");
-        String canonical = new String("$$SELECT 'Привет'$$");
+        RoutineText canonical = RoutineText.of("$$SELECT 'Привет'$$");
         function.setBody(canonical);
         addCandidate(db, function, raw, canonical, RoutineBodyRepresentation.SQL_TEXT);
 
@@ -105,7 +106,7 @@ class ProjectRoutineBodyCatalogTest {
         var db = database();
         PgSchema schema = db.getSchema("Mixed Schema");
         PgFunction finalFunction = routine(schema, new PgFunction("stale"));
-        String finalCanonical = new String("$$SELECT 'project'$$");
+        RoutineText finalCanonical = RoutineText.of("$$SELECT 'project'$$");
         finalFunction.setBody(finalCanonical);
         addCandidate(db, finalFunction, "SELECT 'project'", finalCanonical,
                 RoutineBodyRepresentation.SQL_TEXT);
@@ -113,7 +114,7 @@ class ProjectRoutineBodyCatalogTest {
         var library = database();
         PgFunction libraryFunction = routine(library.getSchema("Mixed Schema"),
                 new PgFunction("stale"));
-        String libraryCanonical = new String("$$SELECT 'library'$$");
+        RoutineText libraryCanonical = RoutineText.of("$$SELECT 'library'$$");
         libraryFunction.setBody(libraryCanonical);
         addCandidate(library, libraryFunction, "SELECT 'library'", libraryCanonical,
                 RoutineBodyRepresentation.SQL_TEXT);
@@ -123,7 +124,7 @@ class ProjectRoutineBodyCatalogTest {
         finalForeign.setBody("$$SELECT 'final'$$");
         var foreignDb = database();
         PgFunction foreignTwin = routine(foreignDb.getSchema("Mixed Schema"), new PgFunction("foreign"));
-        String foreignCanonical = "$$SELECT 'foreign'$$";
+        RoutineText foreignCanonical = RoutineText.of("$$SELECT 'foreign'$$");
         foreignTwin.setBody(foreignCanonical);
         addCandidate(db, foreignTwin, "SELECT 'foreign'", foreignCanonical,
                 RoutineBodyRepresentation.SQL_TEXT);
@@ -143,7 +144,7 @@ class ProjectRoutineBodyCatalogTest {
         PgFunction projectFunction = routine(db.getSchema("Mixed Schema"),
                 new PgFunction("same_value"));
         String projectRaw = new String("SELECT 1");
-        String projectCanonical = new String("$$SELECT 1$$");
+        RoutineText projectCanonical = RoutineText.of("$$SELECT 1$$");
         projectFunction.setBody(projectCanonical);
         addCandidate(db, projectFunction, projectRaw, projectCanonical,
                 RoutineBodyRepresentation.SQL_TEXT);
@@ -152,7 +153,7 @@ class ProjectRoutineBodyCatalogTest {
         PgFunction libraryFunction = routine(library.getSchema("Mixed Schema"),
                 new PgFunction("same_value"));
         String libraryRaw = new String("SELECT 1");
-        String libraryCanonical = new String("$$SELECT 1$$");
+        RoutineText libraryCanonical = RoutineText.of("$$SELECT 1$$");
         libraryFunction.setBody(libraryCanonical);
         addCandidate(library, libraryFunction, libraryRaw, libraryCanonical,
                 RoutineBodyRepresentation.SQL_TEXT);
@@ -177,7 +178,7 @@ class ProjectRoutineBodyCatalogTest {
         var library = database();
         PgFunction libraryFunction = routine(library.getSchema("Mixed Schema"),
                 new PgFunction("library_only"));
-        String canonical = "$$SELECT 'library only'$$";
+        RoutineText canonical = RoutineText.of("$$SELECT 'library only'$$");
         libraryFunction.setBody(canonical);
         addCandidate(library, libraryFunction, "SELECT 'library only'", canonical,
                 RoutineBodyRepresentation.SQL_TEXT);
@@ -198,7 +199,7 @@ class ProjectRoutineBodyCatalogTest {
         var db = database();
         PgFunction function = routine(db.getSchema("Mixed Schema"), new PgFunction("duplicate"));
         String raw = "SELECT 1";
-        String canonical = "$$SELECT 1$$";
+        RoutineText canonical = RoutineText.of("$$SELECT 1$$");
         function.setBody(canonical);
         addCandidate(db, function, raw, canonical, RoutineBodyRepresentation.SQL_TEXT);
         addCandidate(db, function, raw, canonical, RoutineBodyRepresentation.SQL_TEXT);
@@ -220,7 +221,7 @@ class ProjectRoutineBodyCatalogTest {
         PgSchema schema = db.getSchema("Mixed Schema");
 
         PgAggregate aggregate = routine(schema, new PgAggregate("total"), "integer");
-        String aggregateCanonical = "$$SELECT 1$$";
+        RoutineText aggregateCanonical = RoutineText.of("$$SELECT 1$$");
         aggregate.setBody(aggregateCanonical);
         addCandidate(db, aggregate, "SELECT 1", aggregateCanonical,
                 RoutineBodyRepresentation.SQL_TEXT);
@@ -247,14 +248,14 @@ class ProjectRoutineBodyCatalogTest {
         var db = database();
         PgFunction candidateFunction = routine(db.getSchema("Mixed Schema"),
                 new PgFunction("candidate"));
-        String canonical = "$$SELECT 1$$";
+        RoutineText canonical = RoutineText.of("$$SELECT 1$$");
         candidateFunction.setBody(canonical);
         addCandidate(db, candidateFunction, "SELECT 1", canonical,
                 RoutineBodyRepresentation.SQL_TEXT);
 
         PgFunction duplicate = routine(db.getSchema("Mixed Schema"),
                 new PgFunction("duplicate_close"));
-        String duplicateCanonical = "$$SELECT 2$$";
+        RoutineText duplicateCanonical = RoutineText.of("$$SELECT 2$$");
         duplicate.setBody(duplicateCanonical);
         addCandidate(db, duplicate, "SELECT 2", duplicateCanonical,
                 RoutineBodyRepresentation.SQL_TEXT);
@@ -274,7 +275,7 @@ class ProjectRoutineBodyCatalogTest {
         var db = database();
         PgFunction function = routine(db.getSchema("Mixed Schema"),
                 new PgFunction("duplicate_marker"));
-        String canonical = "$$SELECT 1$$";
+        RoutineText canonical = RoutineText.of("$$SELECT 1$$");
         function.setBody(canonical);
         addCandidate(db, function, "SELECT 1", canonical,
                 RoutineBodyRepresentation.SQL_TEXT);
@@ -293,7 +294,7 @@ class ProjectRoutineBodyCatalogTest {
         var db = database();
         PgFunction main = routine(db.getSchema("Mixed Schema"),
                 new PgFunction("main"));
-        String mainCanonical = "$$SELECT 1$$";
+        RoutineText mainCanonical = RoutineText.of("$$SELECT 1$$");
         main.setBody(mainCanonical);
         addCandidate(db, main, "SELECT 1", mainCanonical,
                 RoutineBodyRepresentation.SQL_TEXT);
@@ -308,7 +309,7 @@ class ProjectRoutineBodyCatalogTest {
         var library = database();
         PgFunction libraryOnly = routine(library.getSchema("Mixed Schema"),
                 new PgFunction("library_only"));
-        String libraryCanonical = "$$SELECT 3$$";
+        RoutineText libraryCanonical = RoutineText.of("$$SELECT 3$$");
         libraryOnly.setBody(libraryCanonical);
         addCandidate(library, libraryOnly, "SELECT 3", libraryCanonical,
                 RoutineBodyRepresentation.SQL_TEXT);
@@ -324,7 +325,7 @@ class ProjectRoutineBodyCatalogTest {
         PgFunction function = routine(db.getSchema("Mixed Schema"),
                 new PgFunction("reusable"), "integer");
         String raw = new String("SELECT $1 + 1");
-        String canonical = new String("$$SELECT $1 + 1$$");
+        RoutineText canonical = RoutineText.of("$$SELECT $1 + 1$$");
         function.setBody(canonical);
         addCandidate(db, function, raw, canonical,
                 RoutineBodyRepresentation.SQL_TEXT);
@@ -361,12 +362,12 @@ class ProjectRoutineBodyCatalogTest {
         assertSame(raw, secondCandidate.shareTo(secondTarget).raw());
 
         var changedBody = OwnedRoutineBodySource.exchangeCandidate(
-                "SELECT $1 + 2", "$$SELECT $1 + 2$$", PROFILE,
+                "SELECT $1 + 2", RoutineText.of("$$SELECT $1 + 2$$"), PROFILE,
                 RoutineBodyRepresentation.SQL_TEXT);
         assertFalse(secondCandidate.authorization().matches(
                 changedBody.requireAuthorization()));
 
-        function.setBody(new String(canonical));
+        function.setBody(RoutineText.of(canonical.toString()));
         ProjectRoutineBodyCatalog drifted = snapshot.newCatalog(db);
         assertNull(drifted.removeCandidate(identity),
                 "equal text with a different model reference must fall back to residual fetch");
@@ -388,7 +389,7 @@ class ProjectRoutineBodyCatalogTest {
     }
 
     private static void addCandidate(PgDatabase db, PgAbstractFunction function,
-                                     String raw, String canonical,
+                                     String raw, RoutineText canonical,
                                      RoutineBodyRepresentation representation) {
         BodyType bodyType = representation == RoutineBodyRepresentation.SQL_TEXT
                 ? BodyType.SQL

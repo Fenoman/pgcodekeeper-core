@@ -152,9 +152,9 @@ public abstract class PgAbstractStatement extends AbstractStatement {
 
         // if new object has all privileges from old object and if it doesn't have
         // new revokes, then we can just grant difference between new and old privileges
-        if (newPrivileges.containsAll(privileges) && Objects.equals(owner, newObj.getOwner())) {
+        if (newPrivileges.containsAll(privileges()) && Objects.equals(owner, newObj.getOwner())) {
             Set<IPrivilege> diff = new LinkedHashSet<>(newPrivileges);
-            diff.removeAll(privileges);
+            diff.removeAll(privileges());
             boolean isGrantOnly = diff.stream().noneMatch(IPrivilege::isRevoke);
             if (isGrantOnly) {
                 IPrivilege.appendPrivileges(diff, script);
@@ -198,17 +198,17 @@ public abstract class PgAbstractStatement extends AbstractStatement {
         }
 
         if (!privilege.isRevoke() && privilege.getRole().equals(locOwner)) {
-            IPrivilege delRevoke = privileges.stream()
+            IPrivilege delRevoke = privileges().stream()
                     .filter(p -> p.isRevoke()
                             && p.getRole().equals(privilege.getRole())
                             && p.getPermission().equals(privilege.getPermission()))
                     .findAny().orElse(null);
             if (delRevoke != null) {
-                privileges.remove(delRevoke);
+                mutablePrivileges().remove(delRevoke);
                 return;
             }
         }
-        privileges.add(privilege);
+        mutablePrivileges().add(privilege);
         resetHash();
     }
 }

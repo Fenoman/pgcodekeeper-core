@@ -45,6 +45,7 @@ import org.pgcodekeeper.core.database.pg.parser.launcher.PgFuncProcAnalysisLaunc
 import org.pgcodekeeper.core.database.pg.schema.PgDatabase;
 import org.pgcodekeeper.core.database.pg.schema.PgFunction;
 import org.pgcodekeeper.core.database.pg.schema.PgSchema;
+import org.pgcodekeeper.core.database.pg.schema.RoutineText;
 import org.pgcodekeeper.core.database.pg.utils.PgDiffUtils;
 import org.pgcodekeeper.core.monitor.IMonitor;
 import org.pgcodekeeper.core.monitor.NullMonitor;
@@ -197,12 +198,12 @@ class PgRoutineBodyCacheResolutionTest {
         String sharedRaw = "BEGIN RETURN; END";
         String residualRaw = "BEGIN RETURN 2; END";
 
-        String sharedCanonical = canonical(sharedRaw);
+        RoutineText sharedCanonical = RoutineText.of(canonical(sharedRaw));
         var projectDb = new PgDatabase();
         var projectSchema = new PgSchema("public");
         projectDb.addChild(projectSchema);
         PgFunction projectShared = attachedFunction(projectSchema, "shared");
-        // hasBodyReference() compares String identity, so the routine body and
+        // hasBodyReference() compares object identity, so the routine body and
         // the exchange candidate must share one canonical instance
         projectShared.setBody(sharedCanonical);
         var projectSource = OwnedRoutineBodySource.exchangeCandidate(
@@ -337,7 +338,7 @@ class PgRoutineBodyCacheResolutionTest {
         for (int i = 0; i < sources.size(); i++) {
             RoutineBody body = sources.get(i).take();
             assertTrue(functions.get(i).hasBodyReference(body.canonical()));
-            results.add(new RunResult(body.raw(), body.canonical()));
+            results.add(new RunResult(body.raw(), body.canonical().toString()));
         }
         return results;
     }

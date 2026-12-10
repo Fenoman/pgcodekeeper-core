@@ -61,8 +61,13 @@ public abstract class AbstractStatement implements IStatement, IHashable {
     private static final String SEPARATOR = ";";
 
     protected final String name;
-    protected final Set<IPrivilege> privileges = new LinkedHashSet<>();
-    protected final Set<ObjectReference> deps = new LinkedHashSet<>();
+    /*
+     * Privileges and dependencies are created on first insert: most statements
+     * of a large model, columns above all, never get either, and a null set
+     * reads, compares and hashes exactly like an empty one.
+     */
+    private Set<IPrivilege> privileges;
+    private Set<ObjectReference> deps;
     protected final StatementMeta meta = new StatementMeta();
 
     protected String owner;
@@ -119,7 +124,7 @@ public abstract class AbstractStatement implements IStatement, IHashable {
     }
 
     public void appendPrivileges(SQLScript script) {
-        IPrivilege.appendPrivileges(privileges, script);
+        IPrivilege.appendPrivileges(privileges(), script);
     }
 
     protected void alterPrivileges(AbstractStatement newObj, SQLScript script) {
@@ -131,7 +136,7 @@ public abstract class AbstractStatement implements IStatement, IHashable {
         Set<IPrivilege> newPrivileges = newObj.getPrivileges();
 
         // first drop (revoke) missing grants
-        for (IPrivilege privilege : privileges) {
+        for (IPrivilege privilege : privileges()) {
             if (!privilege.isRevoke() && !newPrivileges.contains(privilege)) {
                 script.addStatement(revokeTargetName == null
                         ? privilege.getDropSQL()
@@ -140,7 +145,7 @@ public abstract class AbstractStatement implements IStatement, IHashable {
         }
 
         // now set all privileges if there are any changes
-        if (!privileges.equals(newPrivileges)) {
+        if (!privileges().equals(newPrivileges)) {
             appendDefaultPrivileges(newObj, script);
             IPrivilege.appendPrivileges(newPrivileges, script);
         }
@@ -340,12 +345,28 @@ public abstract class AbstractStatement implements IStatement, IHashable {
 
     @Override
     public Set<ObjectReference> getDependencies() {
-        return Collections.unmodifiableSet(deps);
+        return Collections.unmodifiableSet(deps());
     }
 
     @Override
     public void addDependency(ObjectReference dep) {
-        deps.add(dep);
+        mutableDeps().add(dep);
+    }
+
+    /**
+     * Returns the dependencies of this statement for reading.
+     *
+     * @return the dependency set, or an immutable empty set if there are none
+     */
+    protected final Set<ObjectReference> deps() {
+        return deps == null ? Collections.emptySet() : deps;
+    }
+
+    private Set<ObjectReference> mutableDeps() {
+        if (deps == null) {
+            deps = new LinkedHashSet<>();
+        }
+        return deps;
     }
 
     @Override
@@ -375,7 +396,29 @@ public abstract class AbstractStatement implements IStatement, IHashable {
      */
     @Override
     public Set<IPrivilege> getPrivileges() {
-        return Collections.unmodifiableSet(privileges);
+        return Collections.unmodifiableSet(privileges());
+    }
+
+    /**
+     * Returns the privileges of this statement for reading.
+     *
+     * @return the privilege set, or an immutable empty set if there are none
+     */
+    protected final Set<IPrivilege> privileges() {
+        return privileges == null ? Collections.emptySet() : privileges;
+    }
+
+    /**
+     * Returns the privileges of this statement for changing, creating the set
+     * on first use.
+     *
+     * @return the modifiable privilege set
+     */
+    protected final Set<IPrivilege> mutablePrivileges() {
+        if (privileges == null) {
+            privileges = new LinkedHashSet<>();
+        }
+        return privileges;
     }
 
     /**
@@ -385,13 +428,13 @@ public abstract class AbstractStatement implements IStatement, IHashable {
      * @throws IllegalArgumentException if database type is unsupported
      */
     public void addPrivilege(IPrivilege privilege) {
-        privileges.add(privilege);
+        mutablePrivileges().add(privilege);
         resetHash();
     }
 
     @Override
     public void clearPrivileges() {
-        privileges.clear();
+        privileges = null;
         resetHash();
     }
 
@@ -620,7 +663,7 @@ public abstract class AbstractStatement implements IStatement, IHashable {
         hasher.put(name);
         hasher.put(owner);
         hasher.put(comment);
-        hasher.putUnordered(privileges);
+        hasher.putUnordered(privileges());
     }
 
     protected void resetHash() {
@@ -670,7 +713,7 @@ public abstract class AbstractStatement implements IStatement, IHashable {
                 && Objects.equals(name, statement.name)
                 && Objects.equals(owner, statement.owner)
                 && Objects.equals(comment, statement.comment)
-                && privileges.equals(statement.privileges);
+                && privileges().equals(statement.privileges());
     }
 
     /**
@@ -716,6 +759,21 @@ public abstract class AbstractStatement implements IStatement, IHashable {
     }
 
     /**
+     * Adds the dependencies and privileges of this statement to another one,
+     * creating its sets only when there is something to add.
+     *
+     * @param target the statement that receives them
+     */
+    protected final void copyCollectionsTo(AbstractStatement target) {
+        if (deps != null && !deps.isEmpty()) {
+            target.mutableDeps().addAll(deps);
+        }
+        if (privileges != null && !privileges.isEmpty()) {
+            target.mutablePrivileges().addAll(privileges);
+        }
+    }
+
+    /**
      * Fills into a fresh copy of this statement everything every statement
      * carries, whatever kind it is: the owner, the comment, the dependencies,
      * the privileges and the metadata.
@@ -732,8 +790,7 @@ public abstract class AbstractStatement implements IStatement, IHashable {
     protected final <T extends AbstractStatement> T copyCommon(T copy) {
         copy.setOwner(owner);
         copy.setComment(comment);
-        copy.deps.addAll(deps);
-        copy.privileges.addAll(privileges);
+        copyCollectionsTo(copy);
         copy.meta.copy(meta);
         return copy;
     }

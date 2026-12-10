@@ -37,6 +37,7 @@ import org.pgcodekeeper.core.database.pg.parser.launcher.PgFuncProcAnalysisLaunc
 import org.pgcodekeeper.core.database.pg.schema.PgDatabase;
 import org.pgcodekeeper.core.database.pg.schema.PgFunction;
 import org.pgcodekeeper.core.database.pg.schema.PgSchema;
+import org.pgcodekeeper.core.database.pg.schema.RoutineText;
 import org.pgcodekeeper.core.database.pg.utils.PgDiffUtils;
 import org.pgcodekeeper.core.monitor.IMonitor;
 import org.pgcodekeeper.core.monitor.NullMonitor;
@@ -103,7 +104,7 @@ class PgJdbcRoutineResidualResolutionTest {
         assertTrue(second.hasBodyReference(secondBody.canonical()));
         assertTrue(third.hasBodyReference(thirdBody.canonical()));
         assertEquals(Utils.checkNewLines(PgDiffUtils.quoteStringDollar(firstRaw), false),
-                firstBody.canonical());
+                firstBody.canonical().toString());
         assertTrue(transport.closed);
         assertEquals(1, transport.closeCalls);
 
@@ -114,9 +115,9 @@ class PgJdbcRoutineResidualResolutionTest {
     @Test
     void exactProjectCandidateIsSharedAndOnlyMismatchBecomesResidual() throws Exception {
         String sharedRaw = new String("BEGIN RETURN; END");
-        String sharedCanonical = canonical(sharedRaw);
+        RoutineText sharedCanonical = RoutineText.of(canonical(sharedRaw));
         String staleProjectRaw = "BEGIN RETURN 1; END";
-        String staleProjectCanonical = canonical(staleProjectRaw);
+        RoutineText staleProjectCanonical = RoutineText.of(canonical(staleProjectRaw));
         String serverResidualRaw = new String("BEGIN RETURN 2; END");
 
         var projectDb = new PgDatabase();
@@ -153,7 +154,7 @@ class PgJdbcRoutineResidualResolutionTest {
         assertTrue(jdbcShared.hasBodyReference(sharedCanonical));
         RoutineBody residual = residualSource.take();
         assertSame(serverResidualRaw, residual.raw());
-        assertEquals(canonical(serverResidualRaw), residual.canonical());
+        assertEquals(canonical(serverResidualRaw), residual.canonical().toString());
         assertTrue(jdbcChanged.hasBodyReference(residual.canonical()));
         assertEquals(List.of(List.of(2L)), transport.batches);
         assertTrue(transport.closed);
@@ -166,7 +167,7 @@ class PgJdbcRoutineResidualResolutionTest {
         // match and the pair must resolve as unchanged without any fetch
         String projectRaw = "BEGIN\r\n RETURN;\r\nEND";
         String serverRaw = new String("BEGIN\n RETURN;\nEND");
-        String projectCanonical = canonical(projectRaw);
+        RoutineText projectCanonical = RoutineText.of(canonical(projectRaw));
 
         var projectDb = new PgDatabase();
         var projectSchema = new PgSchema("public");
@@ -194,14 +195,14 @@ class PgJdbcRoutineResidualResolutionTest {
         RoutineBody shared = source.take();
         assertSame(shared, projectSource.take(),
                 "the pair must share the exact project payload");
-        assertEquals(projectCanonical, bodyOf(jdbcFunction));
+        assertEquals(projectCanonical.toString(), bodyOf(jdbcFunction));
         assertFalse(((DeferredRoutineBodySource) source).isDivergent());
     }
 
     @Test
     void divergencePolicySkipsUnmatchedEligibleFetchesEntirely() throws Exception {
         String sharedRaw = new String("BEGIN RETURN; END");
-        String sharedCanonical = canonical(sharedRaw);
+        RoutineText sharedCanonical = RoutineText.of(canonical(sharedRaw));
         String staleProjectRaw = "BEGIN RETURN 1; END";
         String serverChangedRaw = new String("BEGIN RETURN 2; END");
         String serverOnlyRaw = new String("BEGIN RETURN 3; END");
@@ -215,7 +216,7 @@ class PgJdbcRoutineResidualResolutionTest {
         projectChanged.setBody(canonical(staleProjectRaw));
         addProjectCandidate(projectDb, projectShared, sharedRaw, sharedCanonical);
         addProjectCandidate(projectDb, projectChanged,
-                staleProjectRaw, canonical(staleProjectRaw));
+                staleProjectRaw, RoutineText.of(canonical(staleProjectRaw)));
 
         var channel = new ProjectRoutineBodyCatalogChannel();
         channel.open();
@@ -282,7 +283,7 @@ class PgJdbcRoutineResidualResolutionTest {
     @Test
     void ambiguousProjectIdentityBlocksDivergenceAndStillFetches() throws Exception {
         String raw = new String("BEGIN RETURN; END");
-        String canonical = canonical(raw);
+        RoutineText canonical = RoutineText.of(canonical(raw));
 
         var projectDb = new PgDatabase();
         var projectSchema = new PgSchema("public");
@@ -308,7 +309,7 @@ class PgJdbcRoutineResidualResolutionTest {
         assertEquals(List.of(List.of(7L)), transport.batches,
                 "an ambiguous identity has no fingerprint verdict and must fetch");
         assertSame(raw, source.take().raw());
-        assertEquals(canonical, bodyOf(jdbcDuplicated));
+        assertEquals(canonical.toString(), bodyOf(jdbcDuplicated));
     }
 
     @Test
@@ -568,7 +569,7 @@ class PgJdbcRoutineResidualResolutionTest {
     }
 
     private static OwnedRoutineBodySource addProjectCandidate(
-            PgDatabase database, PgFunction function, String raw, String canonical) {
+            PgDatabase database, PgFunction function, String raw, RoutineText canonical) {
         var source = OwnedRoutineBodySource.exchangeCandidate(
                 raw, canonical, PROFILE, REPRESENTATION);
         database.addAnalysisLauncher(new PgFuncProcAnalysisLauncher(
@@ -592,7 +593,8 @@ class PgJdbcRoutineResidualResolutionTest {
             var field = org.pgcodekeeper.core.database.pg.schema.PgAbstractFunction.class
                     .getDeclaredField("body");
             field.setAccessible(true);
-            return (String) field.get(function);
+            Object body = field.get(function);
+            return body == null ? null : body.toString();
         } catch (ReflectiveOperationException ex) {
             throw new AssertionError(ex);
         }

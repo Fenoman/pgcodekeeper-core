@@ -65,8 +65,13 @@ public class PgColumn extends PgAbstractStatement
     private static final String PG_ATTVER = "pg_attver";
 
 
-    private final Map<String, String> options = new LinkedHashMap<>(0);
-    private final Map<String, String> fOptions = new LinkedHashMap<>(0);
+    /*
+     * Options and foreign options are created on first insert and dropped when
+     * the last one is removed: almost no column has any, and a null map reads,
+     * compares and hashes exactly like an empty one.
+     */
+    private Map<String, String> options;
+    private Map<String, String> fOptions;
 
     private Integer statistics;
     private String storage;
@@ -250,7 +255,7 @@ public class PgColumn extends PgAbstractStatement
 
         appendPrivileges(script);
 
-        compareForeignOptions(Collections.emptyMap(), fOptions, script);
+        compareForeignOptions(Collections.emptyMap(), foreignOptions(), script);
         writeOptions(true, script);
 
         compareStats(null, statistics, script);
@@ -321,7 +326,7 @@ public class PgColumn extends PgAbstractStatement
 
         alterPrivileges(new PgColumn(name), script);
 
-        compareForeignOptions(fOptions, Collections.emptyMap(), script);
+        compareForeignOptions(foreignOptions(), Collections.emptyMap(), script);
         writeOptions(false, script);
         if (!script.getSettings().isIgnoreColumnStatistics()) {
             compareStats(statistics, null, script);
@@ -404,7 +409,7 @@ public class PgColumn extends PgAbstractStatement
         alterPrivileges(newColumn, script);
 
         compareOptions(newColumn, script);
-        compareForeignOptions(fOptions, newColumn.fOptions, script);
+        compareForeignOptions(foreignOptions(), newColumn.foreignOptions(), script);
         if (!script.getSettings().isIgnoreColumnStatistics()) {
             compareStats(statistics, newColumn.statistics, script);
         }
@@ -442,7 +447,7 @@ public class PgColumn extends PgAbstractStatement
      * @param script   for collect sql statements
      */
     private void writeOptions(boolean isCreate, SQLScript script) {
-        if (!options.isEmpty()) {
+        if (options != null && !options.isEmpty()) {
             StringBuilder sb = new StringBuilder();
             // AT_SetOptions is on TimescaleDB's ONLY whitelist (process_utility.c:5074),
             // so this form keeps the word even when the setting drops it elsewhere.
@@ -839,7 +844,7 @@ public class PgColumn extends PgAbstractStatement
 
     @Override
     public Map<String, String> getOptions() {
-        return Collections.unmodifiableMap(options);
+        return Collections.unmodifiableMap(options());
     }
 
     /**
@@ -858,7 +863,10 @@ public class PgColumn extends PgAbstractStatement
         if (PG_ATTVER.equals(attribute)) {
             return;
         }
-        this.options.put(attribute, value);
+        if (options == null) {
+            options = new LinkedHashMap<>(2);
+        }
+        options.put(attribute, value);
         resetHash();
     }
 
@@ -879,14 +887,17 @@ public class PgColumn extends PgAbstractStatement
      * @param option option name, spelled as {@link #addOption} received it
      */
     public void removeOption(String option) {
-        if (options.containsKey(option)) {
+        if (options != null && options.containsKey(option)) {
             options.remove(option);
+            if (options.isEmpty()) {
+                options = null;
+            }
             resetHash();
         }
     }
 
     public Map<String, String> getForeignOptions() {
-        return Collections.unmodifiableMap(fOptions);
+        return Collections.unmodifiableMap(foreignOptions());
     }
 
     /**
@@ -896,8 +907,19 @@ public class PgColumn extends PgAbstractStatement
      * @param value     option value
      */
     public void addForeignOption(String attribute, String value) {
-        this.fOptions.put(attribute, value);
+        if (fOptions == null) {
+            fOptions = new LinkedHashMap<>(2);
+        }
+        fOptions.put(attribute, value);
         resetHash();
+    }
+
+    private Map<String, String> options() {
+        return options == null ? Collections.emptyMap() : options;
+    }
+
+    private Map<String, String> foreignOptions() {
+        return fOptions == null ? Collections.emptyMap() : fOptions;
     }
 
     @Override
@@ -1059,8 +1081,8 @@ public class PgColumn extends PgAbstractStatement
         hasher.put(defaultValueNormalized);
         hasher.put(statistics);
         hasher.put(normalizeStorage(storage));
-        hasher.put(options);
-        hasher.put(fOptions);
+        hasher.put(options());
+        hasher.put(foreignOptions());
         hasher.put(compressType);
         hasher.put(compressLevel);
         hasher.put(blockSize);
@@ -1154,8 +1176,8 @@ public class PgColumn extends PgAbstractStatement
     private boolean compareColOptions(PgColumn col, ColumnRelaxations relaxations) {
         return (relaxations.columnStatistics() || Objects.equals(statistics, col.statistics))
                 && Objects.equals(normalizeStorage(storage), normalizeStorage(col.storage))
-                && options.equals(col.options)
-                && fOptions.equals(col.fOptions)
+                && options().equals(col.options())
+                && foreignOptions().equals(col.foreignOptions())
                 && compareCompressOptions(col)
                 && compareSequences(col.sequence, relaxations.sequenceCache())
                 && Objects.equals(compression, col.compression)
@@ -1282,8 +1304,12 @@ public class PgColumn extends PgAbstractStatement
         copy.setDefaultValue(defaultValue, defaultValueNormalized);
         copy.setStatistics(statistics);
         copy.setStorage(storage);
-        copy.options.putAll(options);
-        copy.fOptions.putAll(fOptions);
+        if (options != null && !options.isEmpty()) {
+            copy.options = new LinkedHashMap<>(options);
+        }
+        if (fOptions != null && !fOptions.isEmpty()) {
+            copy.fOptions = new LinkedHashMap<>(fOptions);
+        }
         copy.setCompressType(compressType);
         copy.setCompressLevel(compressLevel);
         copy.setBlockSize(blockSize);

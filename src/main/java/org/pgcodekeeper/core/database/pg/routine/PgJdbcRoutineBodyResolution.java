@@ -132,7 +132,7 @@ public final class PgJdbcRoutineBodyResolution implements AutoCloseable {
         RoutineIdentity identity = requireExactAttachedIdentity(routine);
         RoutineBody body = RoutineBody.create(raw, canonical, profile.keepNewLines());
         if (!(body.measure() instanceof RoutineFingerprint fingerprint)) {
-            routine.setBody(canonical);
+            routine.setBody(body.canonical());
             return OwnedRoutineBodySource.analysisOnly(body);
         }
 

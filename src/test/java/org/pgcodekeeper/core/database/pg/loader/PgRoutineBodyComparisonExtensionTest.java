@@ -40,6 +40,7 @@ import org.pgcodekeeper.core.database.pg.routine.RoutineIdentity;
 import org.pgcodekeeper.core.database.pg.schema.PgDatabase;
 import org.pgcodekeeper.core.database.pg.schema.PgFunction;
 import org.pgcodekeeper.core.database.pg.schema.PgSchema;
+import org.pgcodekeeper.core.database.pg.schema.RoutineText;
 import org.pgcodekeeper.core.monitor.NullMonitor;
 
 class PgRoutineBodyComparisonExtensionTest {
@@ -117,7 +118,7 @@ class PgRoutineBodyComparisonExtensionTest {
         database.addChild(schema);
         var function = new PgFunction("answer");
         schema.addChild(function);
-        String canonical = new String("$$SELECT 42$$");
+        RoutineText canonical = RoutineText.of("$$SELECT 42$$");
         function.setBody(canonical);
         var source = OwnedRoutineBodySource.exchangeCandidate(
                 "SELECT 42", canonical, RoutineBodyProfile.current(false),

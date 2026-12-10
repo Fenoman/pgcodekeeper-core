@@ -17,6 +17,8 @@ package org.pgcodekeeper.core.database.pg.routine;
 
 import java.util.Objects;
 
+import org.pgcodekeeper.core.database.pg.schema.RoutineText;
+
 /**
  * One immutable raw/canonical routine-body payload shared by independent
  * project and JDBC leases.
@@ -24,16 +26,24 @@ import java.util.Objects;
 public final class RoutineBody {
 
     private final String raw;
-    private final String canonical;
+    private final RoutineText canonical;
     private final RoutineBodyMeasure measure;
 
-    private RoutineBody(String raw, String canonical, RoutineBodyMeasure measure) {
+    private RoutineBody(String raw, RoutineText canonical, RoutineBodyMeasure measure) {
         this.raw = raw;
         this.canonical = canonical;
         this.measure = measure;
     }
 
     public static RoutineBody create(String raw, String canonical) {
+        return create(raw, RoutineText.of(Objects.requireNonNull(canonical, "canonical")));
+    }
+
+    /**
+     * Creates a payload around a canonical text object the caller also gives
+     * to the routine itself, so both keep one copy of the text.
+     */
+    public static RoutineBody create(String raw, RoutineText canonical) {
         Objects.requireNonNull(raw, "raw");
         Objects.requireNonNull(canonical, "canonical");
         return new RoutineBody(raw, canonical, RoutineBodyFingerprinter.measure(raw));
@@ -46,6 +56,15 @@ public final class RoutineBody {
      * does, so fingerprint equality tracks canonical equality.
      */
     public static RoutineBody create(String raw, String canonical, boolean keepNewLines) {
+        return create(raw, RoutineText.of(Objects.requireNonNull(canonical, "canonical")),
+                keepNewLines);
+    }
+
+    /**
+     * Same as {@link #create(String, String, boolean)} around a canonical
+     * text object the caller also gives to the routine itself.
+     */
+    public static RoutineBody create(String raw, RoutineText canonical, boolean keepNewLines) {
         Objects.requireNonNull(raw, "raw");
         Objects.requireNonNull(canonical, "canonical");
         return new RoutineBody(raw, canonical,
@@ -65,7 +84,7 @@ public final class RoutineBody {
         return new RoutineBody(null, canonical, measure);
     }
 
-    public String canonical() {
+    public RoutineText canonical() {
         return canonical;
     }
 

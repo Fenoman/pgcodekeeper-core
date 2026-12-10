@@ -87,7 +87,7 @@ public abstract class MsAbstractCommonFunction extends MsAbstractStatement imple
     }
 
     protected boolean isNeedDepcies(MsAbstractCommonFunction newFunction) {
-        return !deps.equals(newFunction.deps);
+        return !deps().equals(newFunction.deps());
     }
 
     protected abstract void appendFunctionFullSQL(StringBuilder sb, boolean isCreate);

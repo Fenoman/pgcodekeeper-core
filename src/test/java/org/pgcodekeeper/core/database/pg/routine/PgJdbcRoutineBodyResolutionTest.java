@@ -51,7 +51,7 @@ class PgJdbcRoutineBodyResolutionTest {
         DeferredRoutineBodySource deferred = assertInstanceOf(
                 DeferredRoutineBodySource.class, registered);
 
-        assertFalse(function.hasBodyReference(canonical));
+        assertTrue(function.hasBodyReference(null));
         assertEquals(1, resolution.pendingCount());
 
         resolution.resolveAll(new NullMonitor());
@@ -59,9 +59,9 @@ class PgJdbcRoutineBodyResolutionTest {
         RoutineBody body = deferred.take();
 
         assertSame(raw, body.raw());
-        assertSame(canonical, body.canonical());
+        assertEquals(canonical, body.canonical().toString());
         assertSame(body.measure(), deferred.authorization().fingerprint());
-        assertTrue(function.hasBodyReference(canonical));
+        assertTrue(function.hasBodyReference(body.canonical()));
         assertEquals(0, resolution.pendingCount());
     }
 
@@ -80,18 +80,24 @@ class PgJdbcRoutineBodyResolutionTest {
             }
         });
 
-        resolution.registerFullBody(first, "SELECT 1", firstCanonical,
+        RoutineBodySource firstSource = resolution.registerFullBody(first, "SELECT 1", firstCanonical,
                 PROFILE, RoutineBodyRepresentation.SQL_TEXT);
-        resolution.registerFullBody(second, "SELECT 2", secondCanonical,
+        RoutineBodySource secondSource = resolution.registerFullBody(second, "SELECT 2", secondCanonical,
                 PROFILE, RoutineBodyRepresentation.SQL_TEXT);
 
-        assertFalse(first.hasBodyReference(firstCanonical));
-        assertFalse(second.hasBodyReference(secondCanonical));
+        assertTrue(first.hasBodyReference(null));
+        assertTrue(second.hasBodyReference(null));
         resolution.resolveAll(new NullMonitor());
+        resolution.close();
 
         assertEquals(List.of(RoutineIdentity.from(first), RoutineIdentity.from(second)), observed);
-        assertTrue(first.hasBodyReference(firstCanonical));
-        assertTrue(second.hasBodyReference(secondCanonical));
+        // each function holds the very text its own source carries, not an equal copy and not its neighbour's
+        RoutineBody firstBody = firstSource.take();
+        RoutineBody secondBody = secondSource.take();
+        assertEquals(firstCanonical, firstBody.canonical().toString());
+        assertEquals(secondCanonical, secondBody.canonical().toString());
+        assertTrue(first.hasBodyReference(firstBody.canonical()));
+        assertTrue(second.hasBodyReference(secondBody.canonical()));
     }
 
     @Test
@@ -214,7 +220,7 @@ class PgJdbcRoutineBodyResolutionTest {
                 PROFILE, RoutineBodyRepresentation.SQL_TEXT);
 
         assertInstanceOf(OwnedRoutineBodySource.class, source);
-        assertTrue(function.hasBodyReference(canonical));
+        assertFalse(function.hasBodyReference(null));
         assertEquals(0, resolution.pendingCount());
 
         resolution.resolveAll(new NullMonitor());
@@ -222,7 +228,8 @@ class PgJdbcRoutineBodyResolutionTest {
         RoutineBody body = source.take();
 
         assertSame(raw, body.raw());
-        assertSame(canonical, body.canonical());
+        assertEquals(canonical, body.canonical().toString());
+        assertTrue(function.hasBodyReference(body.canonical()));
         assertInstanceOf(RoutineBodyMeasure.Unreusable.class, body.measure());
     }
 

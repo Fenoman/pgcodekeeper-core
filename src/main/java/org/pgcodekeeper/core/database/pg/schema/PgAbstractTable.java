@@ -1341,8 +1341,7 @@ public abstract class PgAbstractTable extends PgAbstractStatementContainer imple
     public void moveInto(PgAbstractTable target) {
         target.setOwner(getOwner());
         target.setComment(getComment());
-        target.deps.addAll(deps);
-        target.privileges.addAll(privileges);
+        copyCollectionsTo(target);
         target.meta.copy(meta);
         target.setLocation(getLocation());
 

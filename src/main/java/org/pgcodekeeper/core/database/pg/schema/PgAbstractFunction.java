@@ -54,7 +54,7 @@ public abstract class PgAbstractFunction extends PgAbstractStatement implements 
     private String language;
     private String parallel;
     private String volatileType;
-    private String body;
+    private RoutineText body;
     private String supportFunc;
     private String executeOn;
     private String signatureCache;
@@ -115,7 +115,7 @@ public abstract class PgAbstractFunction extends PgAbstractStatement implements 
             // CREATE OR REPLACE is always sufficient.
             return false;
         }
-        return !deps.equals(newFunction.deps);
+        return !deps().equals(newFunction.deps());
     }
 
     /**
@@ -379,6 +379,16 @@ public abstract class PgAbstractFunction extends PgAbstractStatement implements 
     }
 
     public void setBody(final String body) {
+        setBody(body == null ? null : RoutineText.of(body));
+    }
+
+    /**
+     * Sets the body text object itself, so that callers holding the same
+     * object can later recognize it with {@link #hasBodyReference}.
+     *
+     * @param body the body text, or null for a routine without one
+     */
+    public void setBody(final RoutineText body) {
         this.body = body;
         resetHash();
     }
@@ -387,7 +397,7 @@ public abstract class PgAbstractFunction extends PgAbstractStatement implements 
      * Checks exact immutable body ownership without exposing the body value.
      * Used to reject stale library launchers while sealing a project catalog.
      */
-    public boolean hasBodyReference(String candidate) {
+    public boolean hasBodyReference(RoutineText candidate) {
         return body == candidate;
     }
 
@@ -483,7 +493,7 @@ public abstract class PgAbstractFunction extends PgAbstractStatement implements 
     @Override
     public void computeHash(Hasher hasher) {
         hasher.putOrdered(arguments);
-        hasher.put(body);
+        hasher.put(body == null ? 0 : body.hashCode());
         hasher.put(isWindow);
         hasher.put(language);
         hasher.put(parallel);

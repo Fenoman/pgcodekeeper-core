@@ -18,6 +18,7 @@ package org.pgcodekeeper.core.database.pg.routine;
 import java.util.Objects;
 
 import org.pgcodekeeper.core.database.pg.schema.PgAbstractFunction;
+import org.pgcodekeeper.core.database.pg.schema.RoutineText;
 
 /**
  * Project-owned routine-body lease. A successful exact match may create a
@@ -53,6 +54,14 @@ public final class OwnedRoutineBodySource implements RoutineBodySource {
         return analysisOnly(RoutineBody.create(raw, canonical));
     }
 
+    /**
+     * Same as {@link #analysisOnly(String, String)} around the canonical text
+     * object the routine itself holds.
+     */
+    public static OwnedRoutineBodySource analysisOnly(String raw, RoutineText canonical) {
+        return analysisOnly(RoutineBody.create(raw, canonical));
+    }
+
     static OwnedRoutineBodySource analysisOnly(RoutineBody body) {
         return new OwnedRoutineBodySource(body, null);
     }
@@ -73,7 +82,7 @@ public final class OwnedRoutineBodySource implements RoutineBodySource {
      * deliberately has no reusable authorization.
      */
     public static OwnedRoutineBodySource exchangeCandidate(
-            String raw, String canonical, RoutineBodyProfile profile,
+            String raw, RoutineText canonical, RoutineBodyProfile profile,
             RoutineBodyRepresentation representation) {
         Objects.requireNonNull(profile, "profile");
         Objects.requireNonNull(representation, "representation");
@@ -114,7 +123,7 @@ public final class OwnedRoutineBodySource implements RoutineBodySource {
 
     /**
      * Creates a catalog entry only while this source still owns the exact
-     * canonical String stored by the final project-model routine.
+     * canonical text object stored by the final project-model routine.
      */
     public synchronized ProjectRoutineBodyCandidate projectCandidate(
             RoutineIdentity identity, PgAbstractFunction finalRoutine) {

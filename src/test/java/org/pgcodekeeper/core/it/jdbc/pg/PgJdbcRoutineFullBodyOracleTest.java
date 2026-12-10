@@ -1069,7 +1069,7 @@ class PgJdbcRoutineFullBodyOracleTest {
                 PgAbstractFunction routine, String raw, String canonical,
                 RoutineBodyRepresentation representation) {
             assertAttached(routine);
-            assertFalse(routine.hasBodyReference(canonical),
+            assertTrue(routine.hasBodyReference(null),
                     () -> "body must stay unpublished before the resolution barrier: "
                             + routine.getQualifiedName());
             deferredRoutineRegistrations.add(routine.getQualifiedName());

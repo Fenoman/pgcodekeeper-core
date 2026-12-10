@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 ### Changed
 
 - The PostgreSQL 16 and 18 test containers run 16.16 and 18.7, the releases that store `pg_attver` in column options, and the column options test first checks that the server really wrote the entry. The 16 container ran 16.4, which does not write it, and the 18 container followed a floating tag, so the catalog filter for `pg_attver` was exercised by chance or not at all.
+- The structural model takes less memory. Privileges, dependencies and column options are created when the first entry is added, and the body of a PostgreSQL function or procedure is kept as UTF-8 text. A body with a single character outside Latin-1, a Cyrillic comment for instance, was stored at two bytes per character. When the project and the database have the same body of an SQL or PL/pgSQL routine written with `AS`, both models share one object of that text. On a project of 24 thousand files that only receives changes from the database, the live heap after a repeated comparison with the database is 955 MiB instead of 1333 MiB, and the comparison time stays within the measurement noise. A full comparison still keeps the original text of every project routine body for its analysis.
 
 ### Fixed
 
