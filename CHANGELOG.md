@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Added
 
+### Changed
+
+### Fixed
+
+## [15.6.1-neo2] - 2026-12-10
+
+### Added
+
 - The objects of changed SQL files can be replaced in a retained structural project model instead of loading the whole project again (`PgProjectModelPatcher`). Only the given files are parsed: the objects they defined are removed, the new ones are added, and the snapshot of reusable function and procedure bodies follows the replacement. A change that cannot be replaced exactly is refused with a reason, and the caller loads the project again: a flat project layout, overrides, table inheritance, a schema file, a parse error, an object that another file also defines or edits, and similar cases.
 
 ### Changed

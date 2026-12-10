@@ -38,9 +38,9 @@ class ReleaseIdentityIT {
 
     private static final String EXPECTED_GROUP_ID = "org.pgcodekeeper";
     private static final String EXPECTED_ARTIFACT_ID = "pgcodekeeper-core";
-    private static final String EXPECTED_MAVEN_VERSION = "15.6.1-neo1";
+    private static final String EXPECTED_MAVEN_VERSION = "15.6.1-neo2";
     private static final String EXPECTED_BUNDLE_SYMBOLIC_NAME = "org.pgcodekeeper.core";
-    private static final String EXPECTED_BUNDLE_VERSION = "15.6.1.neo1";
+    private static final String EXPECTED_BUNDLE_VERSION = "15.6.1.neo2";
     private static final String POM_PROPERTIES = "META-INF/maven/" + EXPECTED_GROUP_ID + '/'
             + EXPECTED_ARTIFACT_ID + "/pom.properties";
 
